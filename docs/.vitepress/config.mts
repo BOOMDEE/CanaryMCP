@@ -2,8 +2,10 @@ import { defineConfig } from "vitepress";
 
 const chineseSidebar = [
   {
-    text: "入门与使用",
+    text: "开始使用",
+    collapsed: false,
     items: [
+      { text: "项目概览", link: "/" },
       { text: "快速开始", link: "/guide/quickstart" },
       { text: "Android App", link: "/guide/android-app" },
       { text: "MCP 客户端", link: "/guide/mcp-client" },
@@ -11,7 +13,8 @@ const chineseSidebar = [
     ],
   },
   {
-    text: "开发与维护",
+    text: "参考与维护",
+    collapsed: false,
     items: [
       { text: "API 参考", link: "/guide/api-reference" },
       { text: "隐私与安全", link: "/guide/privacy-security" },
@@ -42,7 +45,7 @@ const englishSidebar = [
 
 export default defineConfig({
   title: "CanaryMCP",
-  description: "Android device context with owner-controlled Remote MCP and webhooks",
+  description: "用户控制的 Android 设备上下文 Remote MCP",
   cleanUrls: true,
   lastUpdated: true,
   themeConfig: {
@@ -58,10 +61,14 @@ export default defineConfig({
           { text: "指南", link: "/guide/quickstart" },
           { text: "API", link: "/guide/api-reference" },
           { text: "隐私与安全", link: "/guide/privacy-security" },
+          { text: "GitHub", link: "https://github.com/BOOMDEE/CanaryMCP" },
         ],
         sidebar: chineseSidebar,
         outline: { label: "本页目录" },
         docFooter: { prev: "上一页", next: "下一页" },
+        returnToTopLabel: "返回顶部",
+        sidebarMenuLabel: "目录",
+        darkModeSwitchLabel: "外观",
       },
     },
     en: {

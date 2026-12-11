@@ -8,6 +8,7 @@
 - `docs/`：VitePress 中文/英文文档站。
 - `.github/workflows/ci.yml`：Worker 类型检查、单元测试、Wrangler dry-run、文档构建和 Android Debug 构建。
 - `.github/workflows/deploy-worker.yml`：仅手动触发的 Cloudflare Worker/D1 部署。
+- `.github/workflows/deploy-docs.yml`：仅文档改动或手动触发的独立 VitePress 文档 Worker 部署。
 
 ## Worker 与 D1
 
@@ -37,6 +38,8 @@ npm run docs:preview
 ```
 
 开发服务默认显示本地站点地址；`docs:build` 输出到 `docs/.vitepress/dist`。VitePress 根据 Markdown 路径生成页面，语言选择在 `.vitepress/config.mts` 的 `locales` 配置。本站中文默认为 `/`，英文位于 `/en/`。官方：[安装和目录结构](https://vitepress.dev/guide/getting-started)、[i18n](https://vitepress.dev/guide/i18n)、[local search](https://vitepress.dev/reference/default-theme-search)。
+
+文档部署使用根目录的 `wrangler.docs.jsonc`，只托管 `docs/.vitepress/dist`，Worker 名称为 `canary-mcp-docs`，域名为 `https://docs.canarymcp.boomdee.dpdns.org`。它与应用的 `wrangler.jsonc`、Worker、D1、R2、OAuth 和生产部署流程完全分离；不要用文档配置部署应用。`Deploy Documentation Worker` workflow 需要标准的 `CLOUDFLARE_API_TOKEN` Secret 和 `CLOUDFLARE_ACCOUNT_ID` Repository variable；缺少任一项时仍完成构建，但会明确跳过部署。
 
 ## 验证与待补项目
 

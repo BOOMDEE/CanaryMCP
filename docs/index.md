@@ -1,4 +1,32 @@
-# CanaryMCP
+---
+layout: home
+title: CanaryMCP
+titleTemplate: Android 设备上下文的 Remote MCP
+description: 由设备所有者控制、手动同步的 Android 设备上下文 Remote MCP
+hero:
+  name: CanaryMCP
+  text: 把你的 Android 上下文安全地带到 MCP
+  tagline: 每类数据单独授权，上传由你手动触发，已配对客户端只能读取你的设备。
+  actions:
+    - theme: brand
+      text: 快速开始
+      link: /guide/quickstart
+    - theme: alt
+      text: 查看 API
+      link: /guide/api-reference
+    - theme: alt
+      text: GitHub
+      link: https://github.com/BOOMDEE/CanaryMCP
+features:
+  - title: 手动、分类型同步
+    details: 电量、位置、使用情况、无障碍快照、设备、网络和存储默认关闭，由 App 的同步按钮触发。
+  - title: Remote MCP 工具
+    details: 读取已配对设备的最新快照与状态；Webhook 发送必须由用户明确要求。
+  - title: 明确的安全边界
+    details: 不做后台采集、位置轨迹、通讯录或短信读取；快照在 Worker/D1 中最多保留七天。
+---
+
+## 先了解项目
 
 CanaryMCP 把 **用户手动同步的 Android 设备上下文** 与 **Cloudflare Remote MCP** 连接起来。每个数据类别默认关闭；App 只在用户点按“同步已授权数据”时读取并上传当前快照。配对令牌把读取范围限制在自己的设备。
 
