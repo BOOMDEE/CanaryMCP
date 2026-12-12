@@ -1,10 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { authenticate, consumeActionResult, getAction, getContext, getWebhook, listContext, listWebhookDeliveries, nextAction, toPublicContext, touchDevice } from "./db.js";
+import { authenticate, authenticateDeviceForRevocation, consumeActionResult, getAction, getContext, getWebhook, listContext, listWebhookDeliveries, nextAction, toPublicContext, touchDevice } from "./db.js";
 import { resultWithinLimit, validateActionRequest, validateActionResult, type DeviceAction } from "./actions.js";
-import { createBearerToken, constantTimeSecretMatch, decryptWebhookConfig, encryptWebhookConfig, sha256Base64Url, signWebhookBody } from "./security.js";
-import { isContextCategory, validLabel, validateContextInput, validateWebhookConfiguration, validateWebhookMessage } from "./validation.js";
+import { decryptWebhookConfig, encryptWebhookConfig, signWebhookBody } from "./security.js";
+import { handleGitHubAuthPoll, handleGitHubAuthStart, handleLegacyPairEndpoint } from "./github-auth.js";
+import { isContextCategory, validateContextInput, validateWebhookConfiguration, validateWebhookMessage } from "./validation.js";
 import { CONTEXT_CATEGORIES, type ContextCategory, type Env } from "./types.js";
 
 const JSON_HEADERS = {
@@ -12,7 +13,6 @@ const JSON_HEADERS = {
   "cache-control": "no-store, private",
   "x-content-type-options": "nosniff",
 };
-const MAX_PAIR_BODY = 4 * 1024;
 const MAX_CONTEXT_BODY = 40 * 1024;
 const MAX_WEBHOOK_CONFIG_BODY = 8 * 1024;
 const MAX_ACTION_BODY = 8 * 1024;
@@ -61,38 +61,6 @@ async function readJsonBounded(request: Request, maxBytes: number): Promise<unkn
     offset += chunk.byteLength;
   }
   return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
-}
-
-async function pairDevice(request: Request, env: Env): Promise<Response> {
-  if (!env.PAIRING_SECRET || env.PAIRING_SECRET.length < 32) return json({ error: "pairing_not_configured" }, 503);
-  let input: unknown;
-  try {
-    input = await readJsonBounded(request, MAX_PAIR_BODY);
-  } catch (error) {
-    return json({ error: error instanceof RangeError ? "body_too_large" : "invalid_json" }, 400);
-  }
-  if (!input || typeof input !== "object" || Array.isArray(input)) return json({ error: "invalid_request" }, 400);
-  const body = input as Record<string, unknown>;
-  if (typeof body.pairingSecret !== "string" || body.pairingSecret.length > 512) {
-    return json({ error: "invalid_credentials" }, 401);
-  }
-  const secretMatches = await constantTimeSecretMatch(body.pairingSecret, env.PAIRING_SECRET);
-  if (!secretMatches) return json({ error: "invalid_credentials" }, 401);
-  const label = validLabel(body.label);
-  if (!label) return json({ error: "invalid_label" }, 400);
-
-  const deviceId = crypto.randomUUID();
-  const deviceToken = createBearerToken();
-  const mcpToken = createBearerToken();
-  const [writeTokenHash, readTokenHash] = await Promise.all([
-    sha256Base64Url(deviceToken),
-    sha256Base64Url(mcpToken),
-  ]);
-  const now = new Date().toISOString();
-  await env.DB.prepare(
-    "INSERT INTO devices (id, label, write_token_hash, read_token_hash, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-  ).bind(deviceId, label, writeTokenHash, readTokenHash, now).run();
-  return json({ deviceId, deviceToken, mcpToken, mcpUrl: "/mcp", expiresInDays: RETENTION_DAYS }, 201);
 }
 
 async function writeContext(request: Request, env: Env, deviceId: string): Promise<Response> {
@@ -489,9 +457,17 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
       return json({ error: "database_unavailable" }, 503);
     }
   }
+  if (url.pathname === "/v1/auth/github/device") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleGitHubAuthStart(request, env);
+  }
+  if (url.pathname === "/v1/auth/github/poll") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleGitHubAuthPoll(request, env);
+  }
   if (url.pathname === "/v1/pair") {
     if (request.method !== "POST") return methodNotAllowed("POST");
-    return pairDevice(request, env);
+    return handleLegacyPairEndpoint();
   }
   if (url.pathname === "/mcp") {
     if (request.method !== "POST") return methodNotAllowed("POST");
@@ -565,7 +541,7 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
   }
   if (url.pathname === "/v1/device") {
     if (request.method !== "DELETE") return methodNotAllowed("DELETE");
-    const device = await authenticate(request, env, "write");
+    const device = await authenticateDeviceForRevocation(request, env);
     if (!device) return json({ error: "unauthorized" }, 401);
     await env.DB.prepare("DELETE FROM context_latest WHERE device_id = ?1").bind(device.id).run();
     await env.DB.prepare("DELETE FROM devices WHERE id = ?1").bind(device.id).run();
@@ -598,6 +574,12 @@ export default {
           .bind(new Date(Date.now() - 30 * 24 * 60 * 60_000).toISOString()).run(),
         env.DB.prepare("DELETE FROM webhook_rate_limits WHERE bucket_start <= ?1")
           .bind(Math.floor(Date.now() / 1000) - 24 * 60 * 60).run(),
+        env.DB.prepare("DELETE FROM github_auth_sessions WHERE expires_at <= ?1")
+          .bind(now).run(),
+        env.DB.prepare("DELETE FROM github_auth_rate_limits WHERE bucket_start <= ?1")
+          .bind(Math.floor(Date.now() / 1000) - 24 * 60 * 60).run(),
+        env.DB.prepare("DELETE FROM device_mcp_tokens WHERE expires_at <= ?1")
+          .bind(now).run(),
       ]),
     );
   },

@@ -48,7 +48,8 @@ npm ci
 cp .dev.vars.example .dev.vars
 # 为两个 secret 分别生成互不相同的 32-byte 随机值：
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
-# 将不同的生成结果填入 PAIRING_SECRET 与 WEBHOOK_ENCRYPTION_KEY；不要提交 .dev.vars
+# 将不同结果填入 PAIRING_SECRET 与 WEBHOOK_ENCRYPTION_KEY；不要提交 .dev.vars
+# 本地 GitHub 登录还需配置启用 Device Flow 的 OAuth App Client ID 和允许账号的数值 User ID。
 npm run db:local
 npm run dev
 ```
@@ -57,10 +58,10 @@ Worker 本地地址默认为 `http://localhost:8787`；本地数据库与线上 
 
 ### 部署到 Cloudflare
 
-1. GitHub Actions 设置变量 `CLOUDFLARE_ACCOUNT_ID`，并设置密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 与 `WEBHOOK_ENCRYPTION_KEY`。
+1. 创建 GitHub OAuth App 并启用 Device Flow。GitHub Actions 设置变量 `CLOUDFLARE_ACCOUNT_ID`、`CANARYMCP_GITHUB_OAUTH_CLIENT_ID`、`CANARYMCP_GITHUB_ALLOWED_USER_ID`，并设置密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 与 `WEBHOOK_ENCRYPTION_KEY`。允许账号 ID 必须是 GitHub 数值 User ID。
 2. 两个应用密钥必须互相独立；生产配对密钥至少 32 字符，推荐 32-byte 随机 base64url。Webhook 加密密钥必须是 32 随机字节的 43 字符 base64url 值。
 3. 手动运行 **Actions → Deploy Worker → Run workflow**。Workflow 校验输入、测试/构建、按需创建 D1、应用 migrations、通过 Wrangler 上传 Worker secrets 并部署；push 不会自动部署生产。
-4. 配对前确认 `wrangler.jsonc` 中 D1 ID 指向目标账号，且 Worker/D1 token 权限满足最小权限要求。
+4. 配对前确认 `wrangler.jsonc` 中 D1 ID 指向目标账号，且 Worker/D1 token 权限满足最小权限要求。部署 workflow 会将 OAuth Client ID 与允许账号 ID 写入 Worker vars。
 
 不要把真实值放在 Git、截图、Issue、URL 或文档中。更换 `WEBHOOK_ENCRYPTION_KEY` 会使既有加密配置无法解密；先在 App 删除 Webhook 再轮换。
 
@@ -73,7 +74,7 @@ cd Android
 ./gradlew assembleDebug
 ```
 
-配对后设备令牌、MCP 令牌与 Webhook 本地配置由 Android Keystore 加密。MCP 令牌可读取已配对上下文并排队受限手机动作，但不能绕过每次手机确认。撤销配对会清空本地类别与远程动作授权开关；系统权限/默认短信角色仍需在 Android 设置中管理。复制 MCP 令牌是显式操作，剪贴板会在 1 分钟后尝试清除；Webhook URL 默认遮蔽并可短暂显示。App 恢复前台时会向 Worker 回查 Webhook 状态。关闭类别会在共享互斥锁下请求删除，避免旧删除请求覆盖新同步。
+新设备配对需配对密钥及 GitHub Device Flow 验证；Worker 仅允许配置的 GitHub 数值账号 ID。设备写令牌与 MCP 令牌分别由 Android Keystore 加密保存，MCP 访问必须在 App 再完成一次独立 GitHub 登录；MCP token 有效 30 天，每次重新登录会轮换并撤销该设备旧 MCP token。撤销设备会清空本地类别与远程动作授权开关；系统权限/默认短信角色仍需在 Android 设置中管理。复制 MCP 令牌是显式操作，剪贴板会在 1 分钟后尝试清除；Webhook URL 默认遮蔽并可短暂显示。App 恢复前台时会向 Worker 回查 Webhook 状态。关闭类别会在共享互斥锁下请求删除，避免旧删除请求覆盖新同步。
 
 `v0.2.1` 候选 APK 已完成签名 Release 构建和本地证书校验，但本轮远程屏幕/短信改动仅做 Debug 编译，尚未真机验证；短信角色及 `READ_SMS` 可能因 App 不是完整短信/MMS 客户端而被系统拒绝。不要把 Debug APK 当作发行附件。无障碍与短信能力涉及高敏感信息，公开发布前须确认产品用途及应用商店规则。
 
@@ -157,6 +158,7 @@ cp .dev.vars.example .dev.vars
 # Generate two independent secrets (32 random bytes each):
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
 # Put different generated values in PAIRING_SECRET and WEBHOOK_ENCRYPTION_KEY; never commit .dev.vars
+# For local GitHub login, also set a Device Flow-enabled OAuth App client ID and allowed numeric GitHub user ID.
 npm run db:local
 npm run dev
 ```
@@ -165,10 +167,10 @@ The local Worker listens at `http://localhost:8787`; local D1 is separate from p
 
 ### Cloudflare deployment
 
-1. Add GitHub Actions variable `CLOUDFLARE_ACCOUNT_ID` and secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`.
+1. Create a GitHub OAuth App with Device Flow enabled. Add GitHub Actions variables `CLOUDFLARE_ACCOUNT_ID`, `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`, and `CANARYMCP_GITHUB_ALLOWED_USER_ID`, plus secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. The allowlisted account value must be the numeric GitHub user ID.
 2. Use independent values. The pairing secret must be at least 32 characters (32 random bytes in base64url is recommended). The webhook key must be 32 random bytes encoded as a 43-character base64url value.
 3. Manually run **Actions → Deploy Worker → Run workflow**. It validates inputs, checks/builds, creates D1 if needed, applies migrations, uploads Worker secrets with Wrangler, and deploys. Pushes do not deploy production automatically.
-4. Confirm the D1 ID in `wrangler.jsonc` points to the intended account and scope API permissions narrowly.
+4. Confirm the D1 ID in `wrangler.jsonc` points to the intended account and scope API permissions narrowly. The workflow injects the OAuth client ID and allowlisted user ID as Worker vars.
 
 Never commit real values or paste them into screenshots, issues, URLs, or docs. Rotating `WEBHOOK_ENCRYPTION_KEY` makes existing ciphertext unreadable; delete webhook settings in Android before rotation.
 
@@ -181,7 +183,7 @@ cd Android
 ./gradlew assembleDebug
 ```
 
-Android Keystore encrypts the device token, MCP token, and local webhook settings. The MCP token can read paired context and enqueue bounded phone actions, but cannot bypass each phone confirmation. Revoking pairing clears local category and remote-action toggles; system permissions/default SMS role remain managed in Android settings. Copying the MCP token is explicit; the clipboard is cleared after one minute when possible. The webhook URL is masked by default. On resume, the app checks webhook state from the Worker. Category deletion is serialized with sync and re-checks the latest owner preference before sending.
+New device pairing requires the pairing secret and GitHub Device Flow verification; the Worker allows only the configured numeric GitHub user ID. Android Keystore encrypts separate device-write and MCP tokens plus local webhook settings. MCP access requires a second, separate GitHub login in the app; its token expires after 30 days, and each new login rotates the device's prior MCP token. It can read paired context and enqueue bounded phone actions, but cannot bypass each phone confirmation. Revoking pairing clears local category and remote-action toggles; system permissions/default SMS role remain managed in Android settings. Copying the MCP token is explicit; the clipboard is cleared after one minute when possible. The webhook URL is masked by default. On resume, the app checks webhook state from the Worker. Category deletion is serialized with sync and re-checks the latest owner preference before sending.
 
 The `v0.2.1` candidate APK has been built and its certificate verified locally, but this remote screen/SMS change has only passed a Debug build and has not been tested on a real device. Android may reject the SMS role or `READ_SMS` because the app is not a full SMS/MMS client. Never use a Debug APK as a production release. Accessibility/SMS use is highly sensitive and needs product-purpose and app-store policy review.
 

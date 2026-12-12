@@ -1,6 +1,6 @@
 # MCP client
 
-CanaryMCP exposes a Streamable HTTP MCP endpoint at `https://<worker-domain>/mcp`. Authenticate with the paired device's **MCP token**, not its device token. It can read context and enqueue bounded phone actions; phone-side consent still controls execution.
+CanaryMCP exposes a Streamable HTTP MCP endpoint at `https://<worker-domain>/mcp`. Authenticate with the **MCP token issued after a separate GitHub login in Android**, not the device-write token. MCP tokens last 30 days; each new login revokes the device's previous MCP token. It can read context and enqueue bounded phone actions; phone-side consent still controls execution.
 
 ```json
 {

@@ -4,18 +4,20 @@
 
 ## 认证
 
-配对 `/v1/pair` 使用 body 中的 `pairingSecret`。Worker 拒绝短于 32 个字符的配对密钥；生产建议使用 32 个随机字节的 base64url 值。配对成功后返回两个一次性明文 bearer token：`deviceToken`（设备上传/管理）和 `mcpToken`（读取上下文、排队有限手机动作及 MCP 工具）。Worker 只把其 SHA-256 哈希保存在 D1；App 用 Android Keystore 加密保存明文。每个 token 绑定一台设备。
+新设备必须同时通过 `PAIRING_SECRET` 和 GitHub Device Flow。Worker 只接受配置的 `GITHUB_ALLOWED_USER_ID` 数值账号 ID；GitHub OAuth 仅请求 `read:user`，access token 只在 Worker 内短暂核验身份，不返回或保存。配对返回一次性 `deviceToken`，仅用于设备上传/管理。MCP 访问不是配对时自动开放：App 还须为该设备单独启动 GitHub 登录，Worker 返回有效 30 天的 `mcpToken`；每次重新登录都会轮换该设备唯一有效的 MCP token。D1 只保存两类 CanaryMCP token 的 SHA-256 哈希，App 使用 Android Keystore 加密保存明文。
 
 | 请求 | 所需令牌 | 权限 |
 | --- | --- | --- |
 | `GET /health` | 无 | DB 连通性状态。 |
-| `POST /v1/pair` | body 中的配对 secret | 新建设备，返回读/写令牌。 |
+| `POST /v1/auth/github/device` | 配对模式 body 中的配对 secret；认领模式需旧设备令牌；MCP 模式需已绑定设备 ID | 创建 GitHub Device Flow 会话。 |
+| `POST /v1/auth/github/poll` | 会话 ID | 按会话轮询并一次性完成配对、认领或 MCP 登录。 |
+| `POST /v1/pair` | 无 | 已退役，恒返回 `410 github_login_required`。 |
 | `POST /v1/context` | `deviceToken` | 校验并覆盖一类最新快照。 |
 | `GET /v1/context` | `mcpToken` | 列出当前设备的快照。 |
 | `DELETE /v1/context` 或 `/v1/context/{category}` | `deviceToken` | 删除本设备所有快照或单一类别。 |
 | `GET /v1/webhook` | `mcpToken` | 仅返回 configured/enabled/更新时间。 |
 | `PUT /v1/webhook`、`DELETE /v1/webhook` | `deviceToken` | 配置/启停、删除目的地。 |
-| `DELETE /v1/device` | `deviceToken` | 撤销设备。 |
+| `DELETE /v1/device` | `deviceToken` | 撤销设备；尚未绑定 GitHub 的旧设备仅可用旧令牌删除自身。 |
 | `POST /v1/actions` | `mcpToken` | 校验并排队一个屏幕/SMS 动作；每台设备同时最多一个待处理请求。 |
 | `GET /v1/actions/{requestId}` | `mcpToken` | 查询动作状态；终态请求读取时原子删除，结果仅返回一次。 |
 | `GET /v1/device/actions/next` | `deviceToken` | 手机取出最早的未过期请求。 |
@@ -34,18 +36,20 @@ MCP 令牌可排队有限手机动作，但实际执行始终由 Android 本地�
 
 每设备最多一个待处理动作；两分钟后过期。参数和结果以 JSON 临时存储在 D1：未处理参数会在手机下一次轮询、后续请求或五分钟 Cron 清理时删除；MCP 一次性读取终态结果后立即删除该行。未消费的结果正文在完成约 10–15 分钟后清除，终态/过期行在 24 小时后清理。短信正文和屏幕文字会经过此 Worker 队列。
 
-## 配对
+## GitHub Device Flow 登录
 
 ```http
-POST /v1/pair
+POST /v1/auth/github/device
 Content-Type: application/json
 ```
 
 ```json
-{"pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
+{"mode":"pair","pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
 ```
 
-`201` 返回 `{deviceId, deviceToken, mcpToken, mcpUrl, expiresInDays}`。该响应中的 token 必须立即由 App 安全保存；丢失后重新配对并撤销旧设备。
+已绑定设备单独申请 MCP token：`{"mode":"mcp","deviceId":"<device UUID>"}`。旧版设备可用其现有设备令牌提交 `{"mode":"claim"}`，并在 GitHub 验证后认领；成功时旧写令牌立即失效并返回轮换后的 `deviceToken`。
+
+启动响应 `201` 包含 `sessionId`、`userCode`、`verificationUri`、`expiresIn`、`intervalSeconds` 和 `purpose`。用户在 GitHub 输入验证码后，App 按返回间隔提交 `POST /v1/auth/github/poll`，body 为 `{"sessionId":"<UUID>"}`。授权成功后会话只可消费一次：配对返回 `deviceId` 和 `deviceToken`；MCP 登录返回有效 30 天的 `mcpToken` 与 `expiresAt`。MCP token 丢失或过期后可重新登录；新签发 token 会撤销同设备的旧 MCP token。
 
 ## 上传快照
 
@@ -122,9 +126,11 @@ Content-Type: application/json
 | `400` | `invalid_json` / `invalid_context` / `invalid_action` / `invalid_result` / `invalid_request_id` / `invalid_webhook_config` / `body_too_large` | body 无法解析、字段/类型不符合约束或超过长度。 |
 | `401` | `unauthorized` / `invalid_credentials` | bearer token 或配对 secret 错误。 |
 | `404` | `not_found` | 未知 endpoint 或动作请求已被消费/清理。 |
-| `409` | `action_pending` / `already_closed` | 当前设备已有待处理动作，或手机动作结果已提交。 |
+| `409` | `action_pending` / `already_closed` / `device_already_linked` | 当前设备已有待处理动作、动作结果已提交，或旧设备已被认领。 |
+| `410` | `github_login_required` / `github_session_expired` | 旧配对 API 已退役，或 Device Flow 会话已过期/消费。 |
+| `429` | `rate_limited` / `poll_too_soon` | 登录启动按 IP 限流，或未到 GitHub 要求的轮询间隔。 |
 | `405` | `method_not_allowed` | 方法错误；`Allow` header 列出接受的方法。 |
-| `503` | `pairing_not_configured` / `webhook_not_configured` / `database_unavailable` | 缺少对应 Worker 配置或数据库不可用。 |
+| `503` | `github_auth_not_configured` / `github_device_flow_disabled` / `webhook_not_configured` / `database_unavailable` | 缺少 GitHub OAuth/allowlist 配置、GitHub 未启用 Device Flow，或数据库不可用。 |
 | `500` | `internal_error` | 未分类服务端错误；不会回显请求内容和密钥。 |
 
 失败的 Webhook MCP 调用会返回通用文本及状态码，不返回上游正文、URL 或 query token。

@@ -13,7 +13,7 @@
 ```bash
 npm ci
 cp .dev.vars.example .dev.vars
-# 编辑 .dev.vars：为 PAIRING_SECRET 和 WEBHOOK_ENCRYPTION_KEY 分别填写独立的 32 字节随机 base64url 值。
+# 编辑 .dev.vars：为 PAIRING_SECRET 和 WEBHOOK_ENCRYPTION_KEY 分别填写独立随机值；并配置启用 Device Flow 的 GitHub OAuth App Client ID 与允许账号的数值 User ID。
 # 每个值应为 43 个字符；不要使用模板中的占位符作为实际 secret。
 npm run db:local
 npm run dev
@@ -46,7 +46,7 @@ cd Android
 ./gradlew assembleDebug
 ```
 
-模拟器 Debug 构建可使用 `http://10.0.2.2:8787` 连接本机 Worker；Release 构建强制 HTTPS。App 中填写 Worker 的根 URL（不要追加 `/mcp`），填写设备标签与 `PAIRING_SECRET`，然后点按“配对设备”。配对密钥会发给该地址；仅向你控制或充分信任的 Worker 配对。
+模拟器 Debug 构建可使用 `http://10.0.2.2:8787` 连接本机 Worker；Release 构建强制 HTTPS。App 中填写 Worker 的根 URL（不要追加 `/mcp`）、设备标签与 `PAIRING_SECRET`，点按“GitHub 登录并配对设备”，再按屏幕提示在 GitHub 输入验证码。此后还要点按“GitHub 登录并生成 MCP 令牌”，再次完成独立授权才可连接 MCP。配对密钥会发给该地址；仅向你控制或充分信任的 Worker 配对。
 
 ## 选择数据并同步
 
@@ -56,7 +56,7 @@ cd Android
 
 ## 连接 MCP 客户端
 
-设备配对后，App 使用 Android Keystore 保存独立的设备令牌与 MCP 令牌。点“复制 MCP 令牌”，将 Remote MCP 地址设为 `https://<你的 Worker 域名>/mcp`，并在客户端的 HTTP headers 中放入 `Authorization: Bearer <MCP 令牌>`。MCP 令牌可读上下文和排队有限手机动作，后者仍受 App 独立开关、系统权限及逐次手机确认控制。不要把令牌放进 URL、仓库或不可信工具。详细示例见 [MCP 客户端指南](/guide/mcp-client)。
+MCP token 由单独 GitHub 登录签发，有效期 30 天；每次重新登录会轮换旧 token。登录后点“复制 MCP 令牌”，将 Remote MCP 地址设为 `https://<你的 Worker 域名>/mcp`，并在客户端 HTTP headers 中放入 `Authorization: Bearer <MCP 令牌>`。MCP 可读上下文并排队有限手机动作，后者仍受 App 独立开关、系统权限及逐次手机确认控制。不要把令牌放进 URL、仓库或不可信工具。详细示例见 [MCP 客户端指南](/guide/mcp-client)。
 
 ## 开启 Webhook（可选）
 

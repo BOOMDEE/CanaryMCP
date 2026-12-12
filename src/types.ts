@@ -14,6 +14,8 @@ export interface Env {
   DB: D1Database;
   PAIRING_SECRET: string;
   WEBHOOK_ENCRYPTION_KEY?: string;
+  GITHUB_OAUTH_CLIENT_ID?: string;
+  GITHUB_ALLOWED_USER_ID?: string;
 }
 
 export interface DeviceRecord {
@@ -21,6 +23,8 @@ export interface DeviceRecord {
   label: string;
   created_at: string;
   last_seen_at: string;
+  github_user_id?: string | null;
+  github_login?: string | null;
 }
 
 export interface ContextRecord {

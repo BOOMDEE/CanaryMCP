@@ -1,4 +1,6 @@
 # Copy to .dev.vars locally and replace both placeholders with independent 32-byte random base64url values.
 # Each resulting value should be 43 characters. Never commit the real file.
 PAIRING_SECRET=replace-with-43-char-random-base64url-value
-WEBHOOK_ENCRYPTION_KEY=replace-with-a-different-43-char-random-base64url-value
+WEBHOOK_ENCRYPTION_KEY=replace-with-a-different-43-char-base64url-value
+GITHUB_OAUTH_CLIENT_ID=replace-with-github-oauth-app-client-id
+GITHUB_ALLOWED_USER_ID=replace-with-the-allowed-github-numeric-user-id

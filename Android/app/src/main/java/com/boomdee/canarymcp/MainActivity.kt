@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -73,10 +74,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.security.MessageDigest
+import java.time.Instant
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -114,6 +117,11 @@ private fun CanaryHome() {
     var paired by remember { mutableStateOf(tokenStore.readDeviceToken() != null) }
     var deviceLabel by rememberSaveable { mutableStateOf(settings.getString("device_label", "Android 手机") ?: "Android 手机") }
     var deviceId by rememberSaveable { mutableStateOf(settings.getString("device_id", "") ?: "") }
+    var githubLinked by remember { mutableStateOf(settings.getBoolean("github_linked", false)) }
+    var githubLogin by rememberSaveable { mutableStateOf(settings.getString("github_login", "") ?: "") }
+    var mcpTokenExpiresAt by rememberSaveable { mutableStateOf(settings.getString("mcp_token_expires_at", "") ?: "") }
+    var githubChallenge by remember { mutableStateOf<CloudApi.GitHubChallenge?>(null) }
+    var githubAuthJob by remember { mutableStateOf<Job?>(null) }
     var isBusy by remember { mutableStateOf(false) }
     var askRevoke by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
@@ -132,6 +140,8 @@ private fun CanaryHome() {
     var webhookEnabled by remember { mutableStateOf(settings.getBoolean("webhook_enabled", false)) }
     var webhookStatusKnown by remember { mutableStateOf(false) }
     var revealWebhookUrl by remember { mutableStateOf(false) }
+    val mcpTokenValid = tokenStore.readMcpToken() != null &&
+        runCatching { Instant.parse(mcpTokenExpiresAt).isAfter(Instant.now()) }.getOrDefault(false)
 
     var batteryEnabled by rememberSaveable { mutableStateOf(settings.getBoolean("share_battery", false)) }
     var locationEnabled by rememberSaveable { mutableStateOf(settings.getBoolean("share_location", false)) }
@@ -357,6 +367,107 @@ private fun CanaryHome() {
         settings.edit().putBoolean(key, value).apply()
     }
 
+    fun startGitHubLogin(mode: String, pairingSecretValue: String? = null, existingDeviceToken: String? = null) {
+        if (isBusy) return
+        if (workerUrl.isBlank()) {
+            scope.launch { snackbars.showSnackbar("请先填写 Worker HTTPS 地址。") }
+            return
+        }
+        val selectedDeviceId = deviceId.ifBlank { settings.getString("device_id", "").orEmpty() }
+        if (mode != "pair" && selectedDeviceId.isBlank()) {
+            scope.launch { snackbars.showSnackbar("设备 ID 不可用，请重新配对。") }
+            return
+        }
+        isBusy = true
+        val worker = workerUrl
+        val label = deviceLabel.ifBlank { "Android 手机" }
+        githubAuthJob = scope.launch {
+            try {
+                val api = CloudApi(worker, existingDeviceToken)
+                val challenge = api.startGitHubLogin(
+                    mode = mode,
+                    pairingSecret = pairingSecretValue,
+                    label = if (mode == "pair") label else null,
+                    deviceId = if (mode == "mcp") selectedDeviceId else null,
+                    authenticateWithDeviceToken = mode == "claim",
+                )
+                githubChallenge = challenge
+                val deadline = System.currentTimeMillis() + challenge.expiresIn * 1000L
+                var intervalSeconds = challenge.intervalSeconds.coerceIn(1, 60)
+                var completed = false
+                while (isActive && System.currentTimeMillis() < deadline) {
+                    delay(intervalSeconds * 1000L)
+                    val result = api.pollGitHubLogin(challenge.sessionId)
+                    if (result.status == "pending") {
+                        intervalSeconds = result.intervalSeconds.coerceIn(intervalSeconds, 60)
+                        continue
+                    }
+                    if (result.status != "authorized" || result.purpose != mode) {
+                        throw IllegalStateException("GitHub 登录未能完成，请重新开始。")
+                    }
+                    val login = result.githubLogin.orEmpty()
+                    when (mode) {
+                        "pair" -> {
+                            val newDeviceToken = result.deviceToken ?: throw IllegalStateException("Worker 未返回设备令牌。")
+                            val newDeviceId = result.deviceId ?: throw IllegalStateException("Worker 未返回设备 ID。")
+                            tokenStore.saveDeviceToken(newDeviceToken)
+                            tokenStore.clearMcpToken()
+                            deviceId = newDeviceId
+                            githubLinked = true
+                            githubLogin = login
+                            mcpTokenExpiresAt = ""
+                            settings.edit()
+                                .putString("device_id", newDeviceId)
+                                .putString("github_login", login)
+                                .putBoolean("github_linked", true)
+                                .remove("mcp_token_expires_at")
+                                .apply()
+                            paired = true
+                            webhookStatusKnown = false
+                            pairingSecret = ""
+                            snackbars.showSnackbar("GitHub 账号 @$login 已验证，设备已安全配对。MCP 连接需再完成一次 GitHub 登录。")
+                        }
+                        "claim" -> {
+                            val rotatedDeviceToken = result.deviceToken ?: throw IllegalStateException("Worker 未返回轮换后的设备令牌。")
+                            tokenStore.saveDeviceToken(rotatedDeviceToken)
+                            tokenStore.clearMcpToken()
+                            githubLinked = true
+                            githubLogin = login
+                            mcpTokenExpiresAt = ""
+                            settings.edit()
+                                .putString("github_login", login)
+                                .putBoolean("github_linked", true)
+                                .remove("mcp_token_expires_at")
+                                .apply()
+                            snackbars.showSnackbar("旧设备已绑定 GitHub 账号 @$login；原设备令牌已失效。请重新登录 MCP。")
+                        }
+                        "mcp" -> {
+                            val newMcpToken = result.mcpToken ?: throw IllegalStateException("Worker 未返回 MCP 令牌。")
+                            val expiry = result.expiresAt ?: throw IllegalStateException("Worker 未返回 MCP 令牌有效期。")
+                            tokenStore.saveMcpToken(newMcpToken)
+                            mcpTokenExpiresAt = expiry
+                            githubLogin = login
+                            settings.edit().putString("github_login", login).putString("mcp_token_expires_at", expiry).apply()
+                            snackbars.showSnackbar("GitHub 账号 @$login 已验证，MCP 令牌已签发，有效期 30 天。")
+                        }
+                    }
+                    completed = true
+                    refreshCounter += 1
+                    break
+                }
+                if (!completed && isActive) snackbars.showSnackbar("GitHub 登录码已过期，请重新开始。")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                snackbars.showSnackbar(error.message ?: "GitHub 登录失败，请检查网络后重试。")
+            } finally {
+                githubChallenge = null
+                githubAuthJob = null
+                isBusy = false
+            }
+        }
+    }
+
     LaunchedEffect(lifecycleOwner, paired, workerUrl) {
         if (!paired) return@LaunchedEffect
         val token = tokenStore.readDeviceToken() ?: return@LaunchedEffect
@@ -435,45 +546,62 @@ private fun CanaryHome() {
                     label = { Text("配对密钥") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
-                    supportingText = { Text("只在配对请求中发送，不保存在本机；仅向你信任的 Worker 地址发送共享密钥。") },
+                    supportingText = { Text("配对密钥与 GitHub 登录都需要通过；Worker 会核对 GitHub 数值账号 ID。只向你信任的 Worker 地址发送密钥。") },
                 )
                 Button(
                     onClick = {
                         if (workerUrl.isBlank() || pairingSecret.isBlank()) {
                             scope.launch { snackbars.showSnackbar("请填写 Worker 地址和配对密钥。") }
                         } else {
-                            isBusy = true
-                            scope.launch {
-                                try {
-                                    val result = CloudApi(workerUrl).pair(pairingSecret, deviceLabel.ifBlank { "Android 手机" })
-                                    tokenStore.save(result.deviceToken, result.mcpToken)
-                                    deviceId = result.deviceId
-                                    settings.edit().putString("device_id", result.deviceId).apply()
-                                    paired = true
-                                    webhookStatusKnown = false
-                                    pairingSecret = ""
-                                    snackbars.showSnackbar("设备已配对。MCP 令牌已加密保存，可读取上下文并排队受限手机动作；每次动作仍须手机确认。")
-                                } catch (error: Exception) {
-                                    snackbars.showSnackbar(error.message ?: "配对失败，请检查 Worker 地址与网络。")
-                                } finally { isBusy = false }
-                            }
+                            startGitHubLogin("pair", pairingSecretValue = pairingSecret)
                         }
                     },
                     enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (isBusy) "正在配对…" else "配对设备") }
+                ) { Text(if (isBusy) "等待 GitHub 确认…" else "GitHub 登录并配对设备") }
             } else {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("已配对", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                         Text("设备：${deviceLabel.ifBlank { "Android 手机" }}")
-                        if (deviceId.isNotBlank()) Text("设备 ID：${deviceId.take(8)}…", style = MaterialTheme.typography.bodySmall)
-                        Text("MCP 地址：${workerUrl.trimEnd('/')}/mcp", style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (deviceId.isNotBlank()) {
+                            Text("设备 ID：${deviceId.take(8)}…", style = MaterialTheme.typography.bodySmall)
                             OutlinedButton(onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("CanaryMCP device ID", deviceId))
+                                Toast.makeText(context, "设备 ID 已复制；它不是访问令牌。", Toast.LENGTH_SHORT).show()
+                            }) { Text("复制完整设备 ID") }
+                        }
+                        Text("MCP 地址：${workerUrl.trimEnd('/')}/mcp", style = MaterialTheme.typography.bodySmall)
+                        if (!githubLinked) {
+                            Text("此设备来自旧版配对；GitHub 绑定前，云端访问会保持关闭。认领成功后旧设备令牌立即轮换。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            OutlinedButton(
+                                onClick = {
+                                    val token = tokenStore.readDeviceToken()
+                                    if (token == null) scope.launch { snackbars.showSnackbar("设备令牌不可用，请重新配对。") }
+                                    else startGitHubLogin("claim", existingDeviceToken = token)
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(if (isBusy) "等待 GitHub 确认…" else "GitHub 登录并认领旧设备") }
+                        } else {
+                            Text("GitHub 已验证：@${githubLogin.ifBlank { "已绑定账号" }}", style = MaterialTheme.typography.bodySmall)
+                            Button(
+                                onClick = { startGitHubLogin("mcp") },
+                                enabled = !isBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(if (isBusy) "等待 GitHub 确认…" else if (mcpTokenValid) "重新 GitHub 登录并轮换 MCP 令牌" else "GitHub 登录并生成 MCP 令牌") }
+                            if (mcpTokenValid) {
+                                Text("MCP 令牌有效至：$mcpTokenExpiresAt", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Text("MCP 访问需要单独 GitHub 登录；新令牌有效期 30 天。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(enabled = mcpTokenValid, onClick = {
                                 val token = tokenStore.readMcpToken()
                                 if (token == null) {
-                                    scope.launch { snackbars.showSnackbar("令牌不可用，请重新配对。") }
+                                    scope.launch { snackbars.showSnackbar("请先完成 MCP GitHub 登录。") }
                                 } else {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clipboard.setPrimaryClip(ClipData.newPlainText("CanaryMCP MCP bearer token", token))
@@ -878,6 +1006,49 @@ private fun CanaryHome() {
         }
     }
 
+    githubChallenge?.let { challenge ->
+        val purposeText = when (challenge.purpose) {
+            "pair" -> "Android 设备配对"
+            "claim" -> "旧设备 GitHub 认领"
+            "mcp" -> "MCP 访问令牌签发"
+            else -> "CanaryMCP 登录"
+        }
+        AlertDialog(
+            onDismissRequest = {
+                githubAuthJob?.cancel()
+                githubChallenge = null
+            },
+            title = { Text("GitHub 登录验证") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("用途：$purposeText")
+                    Text("在 GitHub 页面输入此验证码：")
+                    Text(challenge.userCode, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("授权链接：${challenge.verificationUri}", style = MaterialTheme.typography.bodySmall)
+                    Text("请使用 Worker 配置允许的 GitHub 账号。只请求 read:user；Worker 只短暂使用 GitHub access token 验证账号，不会发给 App 或 MCP。验证码约 ${challenge.expiresIn / 60} 分钟过期。")
+                    Text("等待 GitHub 确认中…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val verificationUri = Uri.parse(challenge.verificationUri)
+                    if (verificationUri.scheme == "https" && verificationUri.host == "github.com" && verificationUri.path == "/login/device") {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, verificationUri)) }
+                            .onFailure { scope.launch { snackbars.showSnackbar("无法打开浏览器，请手动访问 ${challenge.verificationUri}。") } }
+                    } else {
+                        scope.launch { snackbars.showSnackbar("GitHub 验证链接无效。") }
+                    }
+                }) { Text("打开 GitHub") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    githubAuthJob?.cancel()
+                    githubChallenge = null
+                }) { Text("取消登录") }
+            },
+        )
+    }
+
     if (showPrivacy) {
         AlertDialog(
             onDismissRequest = { showPrivacy = false },
@@ -890,7 +1061,7 @@ private fun CanaryHome() {
                     Text("短信读取和发送分别开关；每次读取/发送均须在手机确认，短信正文会经配对 Worker 返回给 MCP。读取需要默认短信角色和 READ_SMS（系统可能拒绝；CanaryMCP 不是完整短信/MMS 客户端）；发送可能产生运营商费用。")
                     Text("设备摘要不含系统唯一标识；网络摘要不含 SSID/IP/MAC；存储空间按 64 MiB 粗略取整。上传仅由“同步已授权数据”触发；D1 每类只保留最新快照并在七天后清理。")
                     Text("Webhook 默认关闭。启用后，AI 只能向你明确配置的 HTTPS 目标发送短文本，不能选择目标或读取配置密钥，也不会自动附带设备上下文；你可停用并删除目标与投递历史。")
-                    Text("MCP 令牌可读取配对设备上下文并排队有限手机动作，不能绕过逐次手机确认。令牌和本地 Webhook 设置保存在 Android Keystore；撤销设备会清空本机授权开关并请求删除云端设备数据。")
+                    Text("Android 配对和 MCP 访问分别要求 GitHub 登录；Worker 只允许配置的 GitHub 数值账号 ID，并且不会把 GitHub access token 发给 App 或 MCP。设备令牌与 30 天 MCP 令牌分开保存，均由 Android Keystore 加密；MCP 令牌只能访问已绑定设备并排队有限动作，不能绕过逐次手机确认。撤销设备会清空本机授权开关并请求删除云端设备数据。")
                     Text("无障碍服务使用涉及敏感屏幕内容和手势；短信权限与默认短信角色也受系统/应用商店政策限制。CanaryMCP 不是完整短信/MMS 客户端，公开分发资格尚未确定。")
                 }
             },
@@ -961,6 +1132,9 @@ private fun CanaryHome() {
                             smsSendEnabled = false
                             settings.edit()
                                 .remove("device_id")
+                                .remove("github_login")
+                                .remove("mcp_token_expires_at")
+                                .putBoolean("github_linked", false)
                                 .putBoolean("share_battery", false)
                                 .putBoolean("share_location", false)
                                 .putBoolean("precise_location", false)
@@ -978,6 +1152,9 @@ private fun CanaryHome() {
                                 .putBoolean("webhook_enabled", false)
                                 .apply()
                             deviceId = ""
+                            githubLinked = false
+                            githubLogin = ""
+                            mcpTokenExpiresAt = ""
                             webhookUrl = ""
                             webhookSigningSecret = ""
                             webhookConfigured = false

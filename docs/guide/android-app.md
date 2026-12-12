@@ -33,9 +33,9 @@ Android 端是用户控制的采集器，不会在后台自动扫描或定时上
 
 设备每类只保留最新一份，不保存快照历史；API/MCP 在七天期限后不再返回快照，Worker 每日物理清理过期行。
 
-## 配对令牌
+## GitHub 双验证与令牌
 
-配对生成两个随机 bearer token：设备令牌用于 Android 上传/删除，MCP 令牌可读取该设备上下文并排队有限的手机动作请求；屏幕/短信仍需 App 独立授权和逐次手机确认。Android Keystore 使用 AES-GCM 加密本地令牌和本地 Webhook 配置；D1 只保留令牌哈希，Webhook 目标与签名 key 由单独 Worker secret 做设备绑定 AES-GCM 加密。MCP 令牌等同访问凭证，只给可信客户端。
+新设备配对须输入 Worker 配对密钥，再通过 GitHub Device Flow；Worker 只接受维护者配置的数值 GitHub User ID。浏览器授权后 App 才保存一次性设备写令牌。MCP 不会随配对自动启用：在已配对设备卡片里再按 **GitHub 登录并生成 MCP 令牌**，独立确认后得到有效 30 天的 MCP token；每次重新登录会让该设备此前的 MCP token 失效。设备令牌用于 Android 上传/删除和本机动作轮询，MCP 令牌仅用于 MCP 读取与排队动作；屏幕/短信仍需 App 独立授权和逐次手机确认。Android Keystore 加密保存两种 token；D1 只保留各自哈希。旧版设备首次升级后云端访问会暂停；使用原设备令牌做 GitHub 认领，成功会立刻轮换旧写令牌。无法认领时可撤销旧设备后重新配对。
 
 ## 无障碍能力的重要风险
 

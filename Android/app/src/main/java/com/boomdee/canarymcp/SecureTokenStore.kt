@@ -33,6 +33,23 @@ class SecureTokenStore(context: Context) {
     fun readMcpToken(): String? = decrypt("mcp")
 
     @Synchronized
+    fun saveDeviceToken(deviceToken: String) {
+        val (iv, encryptedToken) = encrypt(deviceToken)
+        preferences.edit().putString("device_iv", iv).putString("device_token", encryptedToken).apply()
+    }
+
+    @Synchronized
+    fun saveMcpToken(mcpToken: String) {
+        val (iv, encryptedToken) = encrypt(mcpToken)
+        preferences.edit().putString("mcp_iv", iv).putString("mcp_token", encryptedToken).apply()
+    }
+
+    @Synchronized
+    fun clearMcpToken() {
+        clearEntry("mcp")
+    }
+
+    @Synchronized
     fun saveWebhookConfiguration(url: String, signingSecret: String) {
         val (urlIv, encryptedUrl) = encrypt(url)
         val (secretIv, encryptedSecret) = encrypt(signingSecret)

@@ -6,10 +6,32 @@ export async function authenticate(request: Request, env: Env, scope: "read" | "
   const authorization = request.headers.get("authorization");
   const match = authorization?.match(/^Bearer\s+([A-Za-z0-9_-]{32,128})$/u);
   if (!match) return null;
+  const ownerId = env.GITHUB_ALLOWED_USER_ID?.trim();
+  if (!ownerId || !/^[1-9][0-9]{0,19}$/u.test(ownerId)) return null;
   const tokenHash = await sha256Base64Url(match[1]!);
-  const tokenColumn = scope === "read" ? "read_token_hash" : "write_token_hash";
+  if (scope === "read") {
+    return env.DB.prepare(
+      `SELECT d.id, d.label, d.created_at, d.last_seen_at, d.github_user_id, d.github_login
+       FROM device_mcp_tokens AS t
+       JOIN devices AS d ON d.id = t.device_id
+       WHERE t.token_hash = ?1 AND t.expires_at > ?2
+         AND t.github_user_id = d.github_user_id AND d.github_user_id = ?3`,
+    ).bind(tokenHash, new Date().toISOString(), ownerId).first<DeviceRecord>();
+  }
   return env.DB.prepare(
-    `SELECT id, label, created_at, last_seen_at FROM devices WHERE ${tokenColumn} = ?1`,
+    `SELECT id, label, created_at, last_seen_at, github_user_id, github_login
+     FROM devices WHERE write_token_hash = ?1 AND github_user_id = ?2`,
+  ).bind(tokenHash, ownerId).first<DeviceRecord>();
+}
+
+export async function authenticateDeviceForRevocation(request: Request, env: Env): Promise<DeviceRecord | null> {
+  const authorization = request.headers.get("authorization");
+  const match = authorization?.match(/^Bearer\s+([A-Za-z0-9_-]{32,128})$/u);
+  if (!match) return null;
+  const tokenHash = await sha256Base64Url(match[1]!);
+  return env.DB.prepare(
+    `SELECT id, label, created_at, last_seen_at, github_user_id, github_login
+     FROM devices WHERE write_token_hash = ?1`,
   ).bind(tokenHash).first<DeviceRecord>();
 }
 

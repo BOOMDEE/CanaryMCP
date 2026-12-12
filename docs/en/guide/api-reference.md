@@ -4,18 +4,20 @@ Worker JSON endpoints return `Cache-Control: no-store, private` and `X-Content-T
 
 ## Authentication and scopes
 
-`POST /v1/pair` accepts a pairing secret of at least 32 characters and returns two random bearer tokens once: `deviceToken` for Android upload/management and `mcpToken` for context reads, bounded phone-action requests, and MCP tools. Use 32 random bytes encoded as base64url in production. D1 stores only SHA-256 token hashes. Android encrypts the token values with Keystore. Both tokens belong to one device.
+New-device pairing requires both `PAIRING_SECRET` and GitHub Device Flow. The Worker accepts only the configured numeric `GITHUB_ALLOWED_USER_ID`; OAuth requests only `read:user`, and the GitHub access token is briefly used inside the Worker for identity verification and is neither returned nor stored. Pairing returns a one-time `deviceToken` for device upload/management. MCP access is not enabled by pairing: the app must start a separate GitHub login for that device to receive an `mcpToken` valid for 30 days. Each new login rotates the device's only active MCP token. D1 stores only SHA-256 hashes of CanaryMCP tokens; Android encrypts plaintext tokens with Keystore.
 
 | Endpoint | Credential | Scope |
 | --- | --- | --- |
 | `GET /health` | None | Health and database availability. |
-| `POST /v1/pair` | Pairing secret in body | Create device and return tokens. |
+| `POST /v1/auth/github/device` | Pair mode: pairing secret; claim mode: old device token; MCP mode: linked device ID | Start a GitHub Device Flow session. |
+| `POST /v1/auth/github/poll` | Session ID | Poll and complete one pairing, claim, or MCP login. |
+| `POST /v1/pair` | None | Retired; always returns `410 github_login_required`. |
 | `POST /v1/context` | `deviceToken` | Validate and replace one latest snapshot. |
 | `GET /v1/context` | `mcpToken` | Read this device's current context. |
 | `DELETE /v1/context` or `/v1/context/{category}` | `deviceToken` | Delete this device's context. |
 | `GET /v1/webhook` | `mcpToken` | State and update time only. |
 | `PUT /v1/webhook`, `DELETE /v1/webhook` | `deviceToken` | Configure, enable, or delete destination. |
-| `DELETE /v1/device` | `deviceToken` | Revoke device and cascade-delete its data. |
+| `DELETE /v1/device` | `deviceToken` | Revoke device and cascade-delete its data; a legacy unlinked device may only use its old token to revoke itself. |
 | `POST /v1/actions` | `mcpToken` | Validate and enqueue a screen/SMS action; at most one pending request per device. |
 | `GET /v1/actions/{requestId}` | `mcpToken` | Read action status; a terminal row is atomically deleted when consumed, so the result is returned once. |
 | `GET /v1/device/actions/next` | `deviceToken` | Phone retrieves the oldest unexpired request. |
@@ -28,18 +30,20 @@ The MCP token can enqueue bounded phone actions, but Android's local toggles, sy
 
 Each device can have at most one pending action; requests expire after two minutes. D1 temporarily stores JSON arguments/results: unhandled arguments are cleared on the next phone poll, a later request, or the five-minute Cron cleanup. MCP atomically consumes a terminal result once, deleting its row. Unconsumed result bodies are cleared about 10–15 minutes after completion; terminal/expired rows are removed after 24 hours. SMS bodies and screen text pass through this Worker queue.
 
-## Pairing
+## GitHub Device Flow
 
 ```http
-POST /v1/pair
+POST /v1/auth/github/device
 Content-Type: application/json
 ```
 
 ```json
-{"pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
+{"mode":"pair","pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
 ```
 
-A `201` response contains `{deviceId, deviceToken, mcpToken, mcpUrl, expiresInDays}`. Store returned tokens immediately; if lost, re-pair and revoke the old device.
+For separate MCP access, a linked device starts `{"mode":"mcp","deviceId":"<device UUID>"}`. A legacy app can claim its old device with `{"mode":"claim"}` and its existing device token; after GitHub verification, the old write token is immediately rotated.
+
+The `201` start response contains `sessionId`, `userCode`, `verificationUri`, `expiresIn`, `intervalSeconds`, and `purpose`. After the user enters the code on GitHub, the app polls `POST /v1/auth/github/poll` with `{"sessionId":"<UUID>"}` at the supplied interval. The completed session can be consumed only once: pairing returns `deviceId` and `deviceToken`; MCP login returns a 30-day `mcpToken` and `expiresAt`. A lost or expired MCP token can be reissued by signing in again, which revokes the previous MCP token for that device.
 
 ## Context upload
 
@@ -113,9 +117,11 @@ The response contains `{ok, configured, enabled, updatedAt}` only; it never retu
 | `400` | `invalid_json`, `invalid_context`, `invalid_action`, `invalid_result`, `invalid_request_id`, `invalid_webhook_config`, `body_too_large` | Invalid JSON, shape/value, or size. |
 | `401` | `unauthorized`, `invalid_credentials` | Invalid bearer token or pairing secret. |
 | `404` | `not_found` | Unknown path or action request already consumed/cleaned up. |
-| `409` | `action_pending`, `already_closed` | A phone action is already pending, or a result was already submitted. |
+| `409` | `action_pending`, `already_closed`, `device_already_linked` | A phone action is already pending, a result was already submitted, or a legacy device is already claimed. |
+| `410` | `github_login_required`, `github_session_expired` | Legacy pairing is retired, or the Device Flow session expired/was consumed. |
+| `429` | `rate_limited`, `poll_too_soon` | Login starts are rate limited by IP, or the GitHub polling interval has not elapsed. |
 | `405` | `method_not_allowed` | Unsupported method; `Allow` lists accepted methods. |
-| `503` | `pairing_not_configured`, `webhook_not_configured`, `database_unavailable` | Missing Worker configuration or database outage. |
+| `503` | `github_auth_not_configured`, `github_device_flow_disabled`, `webhook_not_configured`, `database_unavailable` | GitHub OAuth/allowlist configuration is missing, Device Flow is disabled in GitHub, or the database is unavailable. |
 | `500` | `internal_error` | Unclassified error; request body and secrets are not echoed. |
 
 Webhook MCP failures return a generic message and status only. Upstream response bodies, URLs, and query credentials are not returned.

@@ -33,9 +33,11 @@ Turning off a category requests deletion of its cloud snapshot. Turning off prec
 
 Only one latest snapshot per category is stored. The API/MCP stops returning a snapshot after seven days; a daily Worker cron physically removes expired rows.
 
-## Credentials and build
+## GitHub verification and credentials
 
-The paired app keeps separate device and MCP tokens in Android Keystore. The MCP token reads paired context and can enqueue bounded phone actions, subject to local authorization and confirmation. Local webhook URL/signing settings are also encrypted there. In D1, device/MCP tokens are stored as SHA-256 hashes and webhook configuration is AES-GCM encrypted by a separate Worker secret.
+New-device pairing requires the Worker pairing secret and GitHub Device Flow; the Worker accepts only the maintainer-configured numeric GitHub user ID. After browser authorization, the app stores a one-time device-write token. MCP access is not enabled by pairing: tap **GitHub login and create MCP token** in the paired-device card to authorize separately. The MCP token lasts 30 days, and each new login invalidates the device's previous MCP token. The device token is used for Android uploads/deletion and local action polling; the MCP token is for MCP reads and queued actions, still subject to app consent and phone confirmation. Android Keystore encrypts both tokens and local webhook settings; D1 stores token hashes. Cloud access for legacy unlinked devices is disabled after upgrade; claim the device with its old device token and GitHub login to rotate that token, or revoke it and pair again.
+
+## Build
 
 Open `Android/` in Android Studio with JDK 17 and SDK 35; minimum API is 26. Sync reports per-category success, failure, and unavailable data; one category failure does not stop the others:
 

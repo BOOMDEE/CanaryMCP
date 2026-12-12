@@ -23,15 +23,69 @@ data class SyncResult(
 )
 
 class CloudApi(private val baseUrl: String, private val token: String? = null) {
-    data class PairingResult(val deviceId: String, val deviceToken: String, val mcpToken: String)
+    data class GitHubChallenge(
+        val sessionId: String,
+        val userCode: String,
+        val verificationUri: String,
+        val expiresIn: Int,
+        val intervalSeconds: Int,
+        val purpose: String,
+    )
 
-    suspend fun pair(pairingSecret: String, label: String): PairingResult = withContext(Dispatchers.IO) {
+    data class GitHubPollResult(
+        val status: String,
+        val purpose: String?,
+        val intervalSeconds: Int,
+        val deviceId: String?,
+        val deviceToken: String?,
+        val mcpToken: String?,
+        val expiresAt: String?,
+        val githubLogin: String?,
+    )
+
+    suspend fun startGitHubLogin(
+        mode: String,
+        pairingSecret: String? = null,
+        label: String? = null,
+        deviceId: String? = null,
+        authenticateWithDeviceToken: Boolean = false,
+    ): GitHubChallenge = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("mode", mode)
+        pairingSecret?.let { body.put("pairingSecret", it) }
+        label?.let { body.put("label", it) }
+        deviceId?.let { body.put("deviceId", it) }
         val response = request(
             method = "POST",
-            path = "/v1/pair",
-            body = JSONObject().put("pairingSecret", pairingSecret).put("label", label),
+            path = "/v1/auth/github/device",
+            body = body,
+            authenticated = authenticateWithDeviceToken,
         )
-        PairingResult(response.getString("deviceId"), response.getString("deviceToken"), response.getString("mcpToken"))
+        GitHubChallenge(
+            sessionId = response.getString("sessionId"),
+            userCode = response.getString("userCode"),
+            verificationUri = response.getString("verificationUri"),
+            expiresIn = response.optInt("expiresIn", 900),
+            intervalSeconds = response.optInt("intervalSeconds", 5),
+            purpose = response.optString("purpose"),
+        )
+    }
+
+    suspend fun pollGitHubLogin(sessionId: String): GitHubPollResult = withContext(Dispatchers.IO) {
+        val response = request(
+            method = "POST",
+            path = "/v1/auth/github/poll",
+            body = JSONObject().put("sessionId", sessionId),
+        )
+        GitHubPollResult(
+            status = response.optString("status", ""),
+            purpose = response.optString("purpose").takeIf { it.isNotBlank() },
+            intervalSeconds = response.optInt("intervalSeconds", 5),
+            deviceId = response.optString("deviceId").takeIf { it.isNotBlank() },
+            deviceToken = response.optString("deviceToken").takeIf { it.isNotBlank() },
+            mcpToken = response.optString("mcpToken").takeIf { it.isNotBlank() },
+            expiresAt = response.optString("expiresAt").takeIf { it.isNotBlank() },
+            githubLogin = response.optJSONObject("githubUser")?.optString("login")?.takeIf { it.isNotBlank() },
+        )
     }
 
     suspend fun upload(category: String, capturedAt: String, payload: JSONObject) = withContext(Dispatchers.IO) {
@@ -210,7 +264,18 @@ class CloudApi(private val baseUrl: String, private val token: String? = null) {
                 val errorCode = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
                 val message = when (errorCode) {
                     "invalid_credentials", "unauthorized" -> "配对密钥或令牌无效，请检查连接设置。"
-                    "pairing_not_configured" -> "Worker 尚未设置配对密钥。"
+                    "github_login_required" -> "Worker 已要求 GitHub 登录；请更新 CanaryMCP App。"
+                    "github_auth_not_configured" -> "Worker 尚未配置 GitHub OAuth Client ID 和允许账号 ID。"
+                    "github_device_flow_disabled" -> "GitHub OAuth App 尚未启用 Device Flow。"
+                    "github_account_not_allowed" -> "此 GitHub 账号不在 CanaryMCP 允许名单中。"
+                    "github_authorization_denied" -> "你拒绝了 GitHub 登录授权。"
+                    "github_session_expired" -> "GitHub 登录码已过期，请重新开始。"
+                    "github_session_not_found" -> "GitHub 登录会话已失效，请重新开始。"
+                    "device_already_linked" -> "此设备已绑定 GitHub 账号；无需重复认领。"
+                    "device_not_found" -> "找不到此 GitHub 账号绑定的设备。"
+                    "device_identity_mismatch" -> "GitHub 账号与设备绑定不一致，未签发 MCP 令牌。"
+                    "poll_too_soon" -> "正在按 GitHub 的安全间隔检查授权，请稍候。"
+                    "rate_limited" -> "GitHub 登录请求过于频繁，请稍后再试。"
                     "body_too_large" -> "快照过大，未上传。"
                     "invalid_webhook_config" -> "Webhook 地址或签名密钥无效；请检查 HTTPS 地址及签名密钥长度。"
                     "webhook_not_configured" -> "Worker 尚未设置 Webhook 加密密钥。"

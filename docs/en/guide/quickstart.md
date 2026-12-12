@@ -11,7 +11,7 @@ From the repository root:
 ```bash
 npm ci
 cp .dev.vars.example .dev.vars
-# Set PAIRING_SECRET and WEBHOOK_ENCRYPTION_KEY to different random 32-byte base64url values.
+# Set independent PAIRING_SECRET and WEBHOOK_ENCRYPTION_KEY values; also configure a Device Flow-enabled GitHub OAuth App client ID and the allowed account's numeric user ID.
 # Each value must be 43 characters; do not use the placeholders as real secrets.
 npm run db:local
 npm run dev
@@ -36,7 +36,7 @@ cd Android
 ./gradlew assembleDebug
 ```
 
-Enter the Worker root URL (do not append `/mcp`), a device label, and the pairing secret. Debug emulator builds may use `http://10.0.2.2:8787`; release builds require HTTPS. The pairing secret is sent to that endpoint, so pair only with a Worker you control or fully trust.
+Enter the Worker root URL (do not append `/mcp`), a device label, and the pairing secret. Tap **GitHub login and pair device**, then enter the displayed code on GitHub. Next tap **GitHub login and create MCP token** and complete a separate authorization before connecting an MCP client. Debug emulator builds may use `http://10.0.2.2:8787`; release builds require HTTPS. The pairing secret is sent to that endpoint, so pair only with a Worker you control or fully trust.
 
 ## Sync categories
 
@@ -44,7 +44,7 @@ All seven categories are off by default. Enable only what you need, then tap “
 
 ## Connect MCP
 
-Copy the MCP token from Android. Configure a Streamable HTTP server at `https://<your-worker-domain>/mcp` with `Authorization: Bearer <MCP-token>`. The token can read paired context and enqueue bounded phone actions, but it cannot bypass each phone confirmation. Never put the token in a URL, source control, or an untrusted service. See [MCP client](/en/guide/mcp-client).
+The separately authorized MCP token lasts 30 days; each new login rotates the previous token for that device. Copy it from Android and configure a Streamable HTTP server at `https://<your-worker-domain>/mcp` with `Authorization: Bearer <MCP-token>`. It can read paired context and enqueue bounded phone actions, but cannot bypass phone confirmation. Never put it in a URL, source control, or an untrusted service. See [MCP client](/en/guide/mcp-client).
 
 ## Optional webhook
 

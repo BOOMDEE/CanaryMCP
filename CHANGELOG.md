@@ -4,6 +4,17 @@
 
 ## [Unreleased] — proposed `v0.2.1`
 
+### 新增 / Added
+
+- 新设备配对与 MCP 访问采用两个独立 GitHub Device Flow 登录；Worker 对 GitHub 数值 User ID 做 allowlist 校验，仅请求 `read:user`，GitHub access token 不返回 App/MCP。
+- 将设备写 token 与 MCP token 分离；MCP token 有效 30 天且每设备只保留一个有效值，重新登录会轮换旧 token。旧设备须 GitHub 认领并轮换写 token 后才能恢复云端访问。
+
+### 安全与隐私 / Security and privacy
+
+- 关闭旧 `/v1/pair` 入口；GitHub 登录启动按 IP 哈希计数限流，轮询遵守 GitHub Device Flow 间隔，会话中的 device code 以 AES-GCM 加密保存并一次性消费。
+- D1 增加 GitHub 身份、Device Flow 会话、登录限流和 MCP token 哈希 migration；旧未绑定设备只保留自撤销能力。
+- 部署要求 GitHub OAuth App 启用 Device Flow，并设置 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID` 与 `CANARYMCP_GITHUB_ALLOWED_USER_ID` repository variables。
+
 ### 发布准备 / Release preparation
 
 - 将 Android `versionCode` 提升至 `3`、`versionName` 提升至 `0.2.1`；本版本不改变 Android 或 Worker 功能。
@@ -12,7 +23,7 @@
 
 ### 发布前待维护者处理 / Release blockers
 
-- 依照 `PRE-RELEASE-CHECKLIST.md`，尚需配置可用的支持与私密安全报告渠道、正式隐私/数据处理说明，并完成真机撤权/离线流程、生产 Worker/D1/MCP 集成、Webhook 收件端验签、`/v1/pair` 边缘限流监控，以及无障碍分发政策审查。
+- 依照 `PRE-RELEASE-CHECKLIST.md`，尚需配置可用的支持与私密安全报告渠道、正式隐私/数据处理说明，并完成真机撤权/离线流程、生产 Worker/D1/MCP 集成、Webhook 收件端验签、分布式登录滥用的 Cloudflare 边缘防护，以及无障碍分发政策审查。
 
 ## [0.2.0] — 2026-11-14
 
@@ -43,7 +54,7 @@
 
 ### 发布前待维护者处理 / Maintainer release blockers
 
-- 在真实 Cloudflare 账号完成生产或 staging D1 migration/Worker/MCP 集成测试，并确认边缘层对 `/v1/pair` 增加失败速率限制；应用本身暂无配对失败限流。
+- 在真实 Cloudflare 账号完成生产或 staging D1 migration/Worker/MCP 集成测试；应用内登录启动已按 IP 限流，但仍需 Cloudflare 边缘规则覆盖分布式滥用。
 - 按可信公网服务完成 Webhook 接收/签名测试。应用自身未实现 DNS pinning；不要附加自定义出站代理或私网 VPC 绑定，除非另行完成 SSRF 审查。
 - Android 真机测试授权、系统设置撤权、离线删除、恢复与设备撤销；确认无障碍服务的真实用途满足目标分发渠道政策。
 - 配置正式隐私/跨境数据说明、支持方式、私密安全报告渠道和签名/密钥轮换方案。

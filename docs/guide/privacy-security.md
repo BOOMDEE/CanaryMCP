@@ -4,7 +4,7 @@
 
 ## 数据如何流动
 
-上下文由用户在 Android 内逐类开启并手动同步 → Worker 验证、按设备 token 授权 → D1 每设备每类仅保存最新一份、最多七天 → REST/MCP 输出前按当前 schema 再验证。MCP token 可读取配对设备上下文并排队有限手机动作；动作须通过 App 开关、系统权限和手机逐次确认。不符合白名单的历史 payload 会隐藏并按原过期时间清理。关闭类别会发起删除；撤销设备会删除关联记录。离线删除无法保证立即完成。
+新设备配对同时要求共享配对密钥和 GitHub Device Flow；MCP access 则要求用户在 Android 中再次单独完成 GitHub 登录。Worker 仅接受部署配置的 GitHub 数值 User ID。OAuth 只请求 `read:user`；GitHub access token 只在 Worker 内用于一次身份核验，不返回 App/MCP 或写入 D1。上下文由用户在 Android 内逐类开启并手动同步 → Worker 用设备写令牌授权上传 → D1 每设备每类仅保存最新一份、最多七天 → REST/MCP 输出前按当前 schema 再验证。独立 MCP token 可读取该设备上下文并排队有限手机动作；动作仍须通过 App 开关、系统权限和手机逐次确认。关闭类别会发起删除；撤销设备会删除关联记录。离线删除无法保证立即完成。
 
 配对时，App 输入的共享 `PAIRING_SECRET` 会发送到配置的 Worker 根 URL；只与自己控制或充分信任的 Worker 配对。生产 Worker 地址使用 HTTPS。
 
@@ -36,7 +36,7 @@ Worker 的 D1 动作表暂存 JSON 请求参数和结果（包括可能的短信
 
 ## 存储、访问与删除
 
-- 每台设备有随机 ID、设备标签、设备 token hash、MCP token hash；令牌明文仅在配对响应中返回，并在本机 Android Keystore 加密保存。MCP token 不是只读权限：除上下文外还可排队远程动作，但不能绕过手机确认或修改上下文。
+- 每台设备有随机 ID、设备标签和 GitHub 数值身份。设备写令牌与 MCP 令牌分离；D1 只存 SHA-256 哈希，Android Keystore 加密保存明文。MCP token 有效 30 天，每台设备只保留一个有效 token；重新登录会原子轮换旧 token。旧版未绑定设备在 GitHub 认领并轮换设备写令牌前，所有云端访问均拒绝，仅可用旧令牌撤销自身。
 - D1 `context_latest` 主键为 `(device_id, category)`，新值覆盖旧值；API/MCP 七天后不返回，Cron 每日清理过期快照。
 - Webhook URL/签名密钥使用 `WEBHOOK_ENCRYPTION_KEY` 做 AES-GCM 加密，关联认证数据包含配置版本和 device ID；密文不由 REST/MCP 返回。
 - Webhook audit 仅记录随机 ID、时间、状态码与成功位，不记录正文、URL、secret 或 response body；30 天后每日清理。
@@ -48,11 +48,11 @@ MCP 可读取配对设备上下文并排队受限手机动作；没有任意 SQL
 
 自定义 Webhook DNS 名称可能由目的地所有者更改解析。应用层目前没有 DNS pinning；目的地语法检查不能证明接收方身份，也不能替用户审计目的地。当前 Wrangler 配置没有 VPC 私网绑定。Cloudflare [Workers 安全模型](https://developers.cloudflare.com/workers/reference/security-model/)说明普通出站 HTTP 由平台代理限制在公网服务或 Worker 自身源站；访问私网服务需要显式的 [VPC Service 绑定](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/)，CanaryMCP 不支持这类绑定。仍应只配置可信的公网 HTTPS 服务；添加自定义代理或 VPC 绑定前必须另行做 SSRF 威胁评估。端点 URL 常含长期 bearer credential，需视同密码。
 
-配对入口需要 32 字符以上的共享密钥，推荐独立随机 32 字节 base64url 值。当前应用没有失败尝试速率限制；面向公网部署前，应在 Cloudflare 等边缘层为 `/v1/pair` 加限速，并通过监控/告警检查异常失败流量。
+新设备配对需要至少 32 字符的共享密钥（推荐独立随机 32 字节 base64url）以及 allowlist 中 GitHub 账号的 Device Flow 验证。登录启动按 IP 以 D1 计数，每 15 分钟最多 8 次；GitHub poll 也遵守服务端轮询间隔。旧 `/v1/pair` 恒返回 `410`。这不是对分布式攻击的完整边缘防护，生产环境仍应配置 Cloudflare WAF/rate limiting 并监控异常流量。
 
 ## 密钥配置与轮换
 
-生产部署需要 Cloudflare/GitHub secret 中的 `CANARYMCP_PAIRING_SECRET`、`WEBHOOK_ENCRYPTION_KEY`，以及具备 Worker/D1 权限的 Cloudflare API token。加密 key 必须为恰好 32 个随机字节的 base64url 字符串。不要把实际值放在源码、`wrangler.jsonc`、截图、Issue 或提交里。
+生产部署需要 GitHub Actions variables `CANARYMCP_GITHUB_OAUTH_CLIENT_ID` 与 `CANARYMCP_GITHUB_ALLOWED_USER_ID`，以及 secrets `CANARYMCP_PAIRING_SECRET`、`WEBHOOK_ENCRYPTION_KEY` 和具备 Worker/D1 权限的 Cloudflare API token。GitHub OAuth App 必须启用 Device Flow；部署注入的 Client ID 与允许账号 ID 是 Worker vars，账号 ID 必须为十进制数值 User ID。加密 key 必须为恰好 32 个随机字节的 base64url 字符串。不要把实际密钥放在源码、`wrangler.jsonc`、截图、Issue 或提交里。
 
 更换根加密 key 后，原密文不能直接解密。先在 App 删除所有已配置 Webhook，再更新 Worker secret 并重新配置；不要直接替换 key 后假设旧配置仍可用。读写令牌丢失时应撤销/重新配对，而不是写明文数据库。
 

@@ -1,6 +1,6 @@
 # MCP 客户端
 
-CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint 是 `https://<Worker 域名>/mcp`；请求需要配对设备生成的 **MCP bearer token**，可读上下文并排队有限手机动作。不要把设备令牌错放在 MCP 客户端。
+CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint 是 `https://<Worker 域名>/mcp`；请求需要在 Android 中完成独立 GitHub 登录后签发的 **MCP bearer token**，可读上下文并排队有限手机动作。MCP token 有效 30 天；重新登录会撤销同设备之前的 MCP token。不要把设备写令牌错放在 MCP 客户端。
 
 ## 通用配置
 
@@ -50,4 +50,4 @@ CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint �
 
 ## 权限和撤销
 
-MCP 令牌可读取其配对设备的上下文、排队受限的手机动作请求，并按权限向已配置 Webhook 发送文字；它不能绕过手机逐次确认、读取其他设备、写入设备快照或访问任意 SQL。清除本机 Webhook 配置后，后续 MCP send 会被拒绝；撤销配对会撤销令牌并清除本设备服务端配置。
+MCP 令牌需额外 GitHub 登录签发，最多有效 30 天；重新登录会轮换并撤销该设备的旧 MCP token。它可读取本设备的上下文、排队受限手机动作，并按权限向已配置 Webhook 发送文字；不能绕过手机逐次确认、读取其他设备、写入设备快照或访问任意 SQL。撤销配对会撤销两类 token 并清除本设备服务端配置。

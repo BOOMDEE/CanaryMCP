@@ -19,7 +19,7 @@ npm run dev
 
 Create versioned SQL migration files and test them against local D1 before production. Production migrations run via the manual Deploy Worker workflow. Cloudflare documents [`wrangler d1 migrations apply`](https://developers.cloudflare.com/workers/wrangler/commands/d1/); interactive confirmation is skipped by non-interactive CI.
 
-GitHub Actions requires repository variable `CLOUDFLARE_ACCOUNT_ID` and secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. Scope the API token to the required Workers Scripts Edit and D1 Edit permissions. Generate the production webhook key as 32 random bytes encoded in base64url and store it as a secret; never use the local example value. See [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/).
+GitHub Actions requires variables `CLOUDFLARE_ACCOUNT_ID`, `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`, and `CANARYMCP_GITHUB_ALLOWED_USER_ID`, plus secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. Create a GitHub OAuth App and enable Device Flow; use the allowlisted account's numeric user ID. Scope the Cloudflare API token to Workers Scripts Edit and D1 Edit. Generate the production webhook key as 32 random bytes encoded in base64url and store it as a secret; never use the local example value. See [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/).
 
 ## VitePress
 
@@ -37,7 +37,7 @@ The default build output is `docs/.vitepress/dist`. Chinese is rooted at `/`; En
 
 The project requires Node.js 22.12+ (Vitest 5 requirement). Checks cover dependency audit, Worker TypeScript, unit tests, Wrangler dry-run, local D1 migrations, static documentation generation, and Android Debug compilation when an Android SDK is available. Unit tests do not prove production Cloudflare integration, real-device permission grant/deny/revoke flows, MCP client interoperability, or receiver-side webhook signature validation.
 
-The current build environment has Android SDK 35 and a Java compiler; rely on the candidate record for the actual build and signature verification results. No real-device test has been run. Public release still requires a final privacy and data-processing notice, a support and private security-reporting route, accessibility-service distribution-policy review, edge-level failed-attempt throttling for `/v1/pair`, and final artifact review.
+The current build environment does not expose an Android SDK through `ANDROID_HOME`/`ANDROID_SDK_ROOT`; Android Debug compilation requires a configured SDK 35. No real-device test has been run. Public release still requires a final privacy and data-processing notice, a support and private security-reporting route, accessibility-service distribution-policy review, Cloudflare edge protection against distributed login abuse, and final artifact review. The application limits GitHub login starts to eight per source IP per 15-minute window and the old `/v1/pair` endpoint returns `410`.
 
 ## Candidate release
 

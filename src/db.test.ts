@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { consumeActionResult, toPublicContext } from "./db.js";
+import { authenticate, consumeActionResult, toPublicContext } from "./db.js";
 import type { ContextRecord, DeviceActionRecord, Env } from "./types.js";
 
 function record(payload: unknown, capturedAt = new Date().toISOString()): ContextRecord {
@@ -82,5 +82,53 @@ describe("consumeActionResult", () => {
     expect(result?.result_json).toBe(completedAction.result_json);
     expect(statements.some((sql) => /DELETE FROM device_action_requests.*RETURNING/s.test(sql))).toBe(true);
     expect(statements.some((sql) => /WHERE id = \?1 AND device_id = \?2 AND status IN/.test(sql))).toBe(true);
+  });
+});
+
+describe("device and MCP token scopes", () => {
+  it("uses a separate, unexpired GitHub-bound MCP token for read access", async () => {
+    let statement = "";
+    let values: unknown[] = [];
+    const env = {
+      GITHUB_ALLOWED_USER_ID: "1234567",
+      DB: {
+        prepare(sql: string) {
+          statement = sql;
+          return {
+            bind(...bound: unknown[]) { values = bound; return this; },
+            async first() { return { id: "device-1", label: "test", created_at: "", last_seen_at: "", github_user_id: "1234567", github_login: "owner" }; },
+          };
+        },
+      },
+    } as unknown as Env;
+    await authenticate(new Request("https://worker.test/mcp", { headers: { authorization: "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }), env, "read");
+    expect(statement).toContain("FROM device_mcp_tokens AS t");
+    expect(statement).toContain("t.expires_at > ?2");
+    expect(statement).toContain("t.github_user_id = d.github_user_id AND d.github_user_id = ?3");
+    expect(statement).not.toContain("write_token_hash");
+    expect(values[2]).toBe("1234567");
+    expect(Date.parse(String(values[1]))).toBeGreaterThan(Date.now() - 5_000);
+  });
+
+  it("accepts the bound device write token only, without accepting it as an MCP token", async () => {
+    const statements: string[] = [];
+    const env = {
+      GITHUB_ALLOWED_USER_ID: "1234567",
+      DB: {
+        prepare(sql: string) {
+          statements.push(sql);
+          return {
+            bind() { return this; },
+            async first() { return { id: "device-1", label: "test", created_at: "", last_seen_at: "", github_user_id: "1234567", github_login: "owner" }; },
+          };
+        },
+      },
+    } as unknown as Env;
+    const request = new Request("https://worker.test/v1/context", { headers: { authorization: "Bearer bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } });
+    await authenticate(request, env, "write");
+    expect(statements[0]).toContain("write_token_hash = ?1 AND github_user_id = ?2");
+    expect(statements[0]).not.toContain("device_mcp_tokens");
+    await authenticate(request, env, "read");
+    expect(statements[1]).toContain("device_mcp_tokens AS t");
   });
 });
