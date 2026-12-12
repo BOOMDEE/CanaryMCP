@@ -1,6 +1,7 @@
 package com.boomdee.canarymcp
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -13,6 +14,12 @@ import java.net.URL
 private object DeviceMutationLock {
     val mutex = Mutex()
 }
+
+data class SyncResult(
+    val uploaded: List<String>,
+    val failed: List<String>,
+    val skipped: List<String>,
+)
 
 class CloudApi(private val baseUrl: String, private val token: String? = null) {
     data class PairingResult(val deviceId: String, val deviceToken: String, val mcpToken: String)
@@ -77,48 +84,64 @@ class CloudApi(private val baseUrl: String, private val token: String? = null) {
         request(method = "DELETE", path = "/v1/webhook", authenticated = true)
     }
 
-    suspend fun sync(context: Context, preferences: android.content.SharedPreferences): Int = withContext(Dispatchers.IO) {
+    suspend fun sync(context: Context, preferences: android.content.SharedPreferences): SyncResult = withContext(Dispatchers.IO) {
         DeviceMutationLock.mutex.withLock {
-            var sent = 0
-            if (preferences.getBoolean("share_battery", false)) {
-                upload("battery", java.time.Instant.now().toString(), DeviceCollectors.battery(context))
-                sent += 1
-            }
-            if (preferences.getBoolean("share_location", false)) {
-                val location = DeviceCollectors.location(context, preferences.getBoolean("precise_location", false))
-                if (location != null) {
-                    upload("location", java.time.Instant.now().toString(), location)
-                    preferences.edit().putBoolean("location_redaction_pending", false).apply()
-                    sent += 1
+            val uploaded = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            val skipped = mutableListOf<String>()
+
+            suspend fun uploadIfEnabled(
+                category: String,
+                enabled: Boolean,
+                afterUpload: () -> Unit = {},
+                collect: () -> JSONObject?,
+            ) {
+                if (!enabled) return
+                try {
+                    val snapshot = collect()
+                    if (snapshot == null) {
+                        skipped += category
+                        return
+                    }
+                    val capturedAt = snapshot.optString("capturedAt", java.time.Instant.now().toString())
+                    upload(category, capturedAt, snapshot)
+                    afterUpload()
+                    uploaded += category
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    failed += category
                 }
             }
-            if (preferences.getBoolean("share_usage", false)) {
-                val usage = DeviceCollectors.usage(context)
-                if (usage != null) {
-                    upload("usage", java.time.Instant.now().toString(), usage)
-                    sent += 1
-                }
+
+            uploadIfEnabled("battery", preferences.getBoolean("share_battery", false)) {
+                DeviceCollectors.battery(context)
             }
-            if (preferences.getBoolean("share_accessibility", false) && DeviceCollectors.isAccessibilityEnabled(context)) {
-                val snapshot = DeviceCollectors.savedAccessibilitySnapshot(context)
-                if (snapshot != null) {
-                    upload("accessibility", snapshot.optString("capturedAt", java.time.Instant.now().toString()), snapshot)
-                    sent += 1
-                }
+            uploadIfEnabled(
+                "location",
+                preferences.getBoolean("share_location", false),
+                collect = { DeviceCollectors.location(context, preferences.getBoolean("precise_location", false)) },
+                afterUpload = { preferences.edit().putBoolean("location_redaction_pending", false).apply() },
+            )
+            uploadIfEnabled("usage", preferences.getBoolean("share_usage", false)) {
+                DeviceCollectors.usage(context)
             }
-            if (preferences.getBoolean("share_device", false)) {
-                upload("device", java.time.Instant.now().toString(), DeviceCollectors.device(context))
-                sent += 1
+            uploadIfEnabled(
+                "accessibility",
+                preferences.getBoolean("share_accessibility", false) && DeviceCollectors.isAccessibilityEnabled(context),
+            ) {
+                DeviceCollectors.savedAccessibilitySnapshot(context)
             }
-            if (preferences.getBoolean("share_network", false)) {
-                upload("network", java.time.Instant.now().toString(), DeviceCollectors.network(context))
-                sent += 1
+            uploadIfEnabled("device", preferences.getBoolean("share_device", false)) {
+                DeviceCollectors.device(context)
             }
-            if (preferences.getBoolean("share_storage", false)) {
-                upload("storage", java.time.Instant.now().toString(), DeviceCollectors.storage())
-                sent += 1
+            uploadIfEnabled("network", preferences.getBoolean("share_network", false)) {
+                DeviceCollectors.network(context)
             }
-            sent
+            uploadIfEnabled("storage", preferences.getBoolean("share_storage", false)) {
+                DeviceCollectors.storage()
+            }
+            SyncResult(uploaded, failed, skipped)
         }
     }
 

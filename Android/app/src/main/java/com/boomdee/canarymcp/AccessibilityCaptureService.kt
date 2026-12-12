@@ -11,7 +11,12 @@ import java.util.ArrayDeque
 class AccessibilityCaptureService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event.eventType !in setOf(
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            )
+        ) return
         if (event.packageName?.toString() == packageName) return
         val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
         if (!preferences.getBoolean(KEY_ARMED, false)) return
@@ -26,12 +31,16 @@ class AccessibilityCaptureService : AccessibilityService() {
             return
         }
         val nodes = JSONArray()
-        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
-        queue.add(root to 0)
+        data class PendingNode(val node: AccessibilityNodeInfo, val depth: Int, val sensitiveAncestor: Boolean)
+        val queue = ArrayDeque<PendingNode>()
+        queue.add(PendingNode(root, 0, false))
         var processed = 0
         while (queue.isNotEmpty() && processed < MAX_NODES) {
-            val (node, depth) = queue.removeFirst()
+            val pending = queue.removeFirst()
+            val node = pending.node
+            val depth = pending.depth
             processed += 1
+            val sensitive = pending.sensitiveAncestor || node.isPassword || node.isEditable
             val bounds = android.graphics.Rect()
             node.getBoundsInScreen(bounds)
             val entry = JSONObject()
@@ -43,7 +52,7 @@ class AccessibilityCaptureService : AccessibilityService() {
                     .put("top", bounds.top)
                     .put("right", bounds.right)
                     .put("bottom", bounds.bottom))
-            if (!node.isPassword) {
+            if (!sensitive) {
                 val text = node.text?.toString()?.trim()?.take(MAX_TEXT_CHARS)
                 val description = node.contentDescription?.toString()?.trim()?.take(MAX_TEXT_CHARS)
                 if (!text.isNullOrBlank()) entry.put("text", text)
@@ -53,7 +62,7 @@ class AccessibilityCaptureService : AccessibilityService() {
             if (depth < MAX_DEPTH) {
                 for (index in 0 until node.childCount) {
                     val child = runCatching { node.getChild(index) }.getOrNull() ?: continue
-                    if (queue.size < MAX_NODES) queue.add(child to depth + 1)
+                    if (queue.size < MAX_NODES) queue.add(PendingNode(child, depth + 1, sensitive))
                 }
             }
         }

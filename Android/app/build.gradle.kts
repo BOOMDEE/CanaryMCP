@@ -58,6 +58,23 @@ android {
     }
 }
 
+val verifyReleaseSigning by tasks.registering {
+    doLast {
+        if (!releaseSigningConfigured) {
+            throw GradleException(
+                "Release APK/AAB packaging requires CANARYMCP_RELEASE_STORE_FILE, " +
+                    "CANARYMCP_RELEASE_STORE_PASSWORD, CANARYMCP_RELEASE_KEY_ALIAS, and CANARYMCP_RELEASE_KEY_PASSWORD.",
+            )
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name == "packageRelease" || name == "bundleRelease") {
+        dependsOn(verifyReleaseSigning)
+    }
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.10.1")

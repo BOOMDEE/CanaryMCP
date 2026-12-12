@@ -7,7 +7,7 @@ Android 端是用户控制的采集器，不会在后台自动扫描或定时上
 | 电量状态 | 百分比、充电状态与采集时间 | 无运行时权限。 |
 | 位置 | 最近已知坐标、精度、来源时间；大致模式按经纬度网格化 | Android 位置权限和独立类别开关。精确位置是单独选择；关闭精确位置或撤销精确权限时会请求删除旧快照；之后仅在手动同步时上传大致位置。不申请后台位置、不记录轨迹。 |
 | 应用使用情况 | 最近 24 小时最多 15 个活跃应用的包名、前台毫秒数、最近使用时间 | 用户必须在 Android“使用情况访问”设置中授权；包名可能透露个人习惯。 |
-| 无障碍树快照 | 一次窗口切换后最多 100 个节点的类型、边界、有限文本/描述、应用包名 | 默认关闭；需系统启用服务、App 开关、每次手动“采集下一屏”。两分钟超时自动解除武装；跳过密码节点文本，不执行手势。其他屏幕内容仍可能敏感，且分发政策可能不允许该用途。 |
+| 无障碍树快照 | 一次窗口切换/内容变化后最多 100 个节点的类型、边界、有限文本/描述、应用包名 | 默认关闭；需系统启用服务、App 开关、每次手动“采集下一屏”。两分钟超时自动解除武装；跳过密码或可编辑节点及其子节点的文本，不执行手势。其他屏幕内容仍可能敏感，且分发政策可能不允许该用途。 |
 | 设备摘要 | 厂商/型号、Android 版本、SDK、App 版本、语言、时区 | 不读取 IMEI、Android ID、广告 ID 或序列号。 |
 | 网络状态 | 当前 transport（Wi‑Fi/蜂窝/以太网/无/其他）、Internet/validated 与计费状态 | 仅调用 `ConnectivityManager` 读取当下状态；不读取 SSID、IP、MAC、路由或浏览记录。Android 官方说明 `ConnectivityManager` / `NetworkCapabilities` 可用于读取当前网络快照：[网络状态指南](https://developer.android.com/develop/connectivity/network-ops/reading-network-state)。 |
 | 存储空间 | 内部存储总量、可用量，向下按 64 MiB 取整，并标记是否低于 1 GiB | 不读取目录、文件名或文件内容。 |
@@ -28,7 +28,7 @@ Android 端是用户控制的采集器，不会在后台自动扫描或定时上
 
 ## Android 工程命令
 
-在 Android Studio 打开 `Android/`；需 JDK 17、SDK 35，最低 API 26。
+在 Android Studio 打开 `Android/`；需 JDK 17、SDK 35，最低 API 26。同步按类别分别报告上传成功、失败与无可用快照；单个类别出错不会中断其余类别。
 
 ```bash
 cd Android
@@ -36,4 +36,4 @@ cd Android
 ./gradlew assembleRelease
 ```
 
-Debug 构建允许模拟器本机地址 `http://10.0.2.2:8787`；Release 只接受 HTTPS。当前仓库没有已配置的生产签名 key；`assembleRelease` 不等于可分发签名包。
+Debug 构建允许模拟器本机地址 `http://10.0.2.2:8787`；Release 只接受 HTTPS。Release APK/AAB 打包会要求配置签名环境变量；缺少密钥时构建将失败，不会静默产出未签名发行包。当前仓库没有生产签名 key。

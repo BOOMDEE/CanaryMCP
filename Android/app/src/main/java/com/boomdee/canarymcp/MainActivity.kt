@@ -621,8 +621,15 @@ private fun CanaryHome() {
                                 isBusy = true
                                 scope.launch {
                                     try {
-                                        val sent = CloudApi(workerUrl, token).sync(context, settings)
-                                        snackbars.showSnackbar(if (sent == 0) "没有可上传的快照；请检查授权状态或先采集一屏。" else "已同步 $sent 个类别。")
+                                        val result = CloudApi(workerUrl, token).sync(context, settings)
+                                        val message = when {
+                                            result.failed.isNotEmpty() -> "同步完成：成功 ${result.uploaded.size} 类；失败 ${result.failed.joinToString()}。"
+                                            result.uploaded.isEmpty() && result.skipped.isNotEmpty() -> "没有新快照；未能采集：${result.skipped.joinToString()}。"
+                                            result.uploaded.isEmpty() -> "没有可上传的快照；请检查授权状态或先采集一屏。"
+                                            result.skipped.isNotEmpty() -> "已同步 ${result.uploaded.size} 类；未能采集：${result.skipped.joinToString()}。"
+                                            else -> "已同步 ${result.uploaded.size} 个类别。"
+                                        }
+                                        snackbars.showSnackbar(message)
                                     } catch (error: Exception) {
                                         snackbars.showSnackbar(error.message ?: "同步失败；未输出敏感数据到日志。")
                                     } finally { isBusy = false }
@@ -665,7 +672,7 @@ private fun CanaryHome() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("七类设备上下文分别开关，默认关闭；不启用后台位置、通知、通讯录，也不读取 IMEI/Android ID 等系统标识或自动同步。")
-                    Text("位置、使用情况与无障碍能力只在你分别授权后使用。无障碍快照须你主动武装一次，并在切换到目标应用后采集；服务不会执行点击手势。")
+                    Text("位置、使用情况与无障碍能力只在你分别授权后使用。无障碍快照须你主动武装一次，并在切换到目标应用后采集；密码/可编辑节点及其子节点文字会跳过，服务不会执行点击手势。")
                     Text("设备摘要不含系统唯一标识；网络摘要不含 SSID/IP/MAC；存储空间按 64 MiB 粗略取整。上传仅由“同步已授权数据”触发；D1 每类只保留最新快照并在七天后清理。")
                     Text("Webhook 默认关闭。启用后，AI 只能向你明确配置的 HTTPS 目标发送短文本，不能选择目标或读取配置密钥，也不会自动附带设备上下文；你可停用并删除目标与投递历史。")
                     Text("App 写入令牌、MCP 只读令牌与本地 Webhook 设置分别保存在 Android Keystore；可关闭类别删除云端数据，或删除全部快照、撤销整台设备。")

@@ -80,9 +80,16 @@ class SecureTokenStore(context: Context) {
             )
             String(cipher.doFinal(Base64.decode(tokenText, Base64.NO_WRAP)), Charsets.UTF_8)
         } catch (_: Exception) {
-            clear()
+            clearEntry(prefix)
             null
         }
+    }
+
+    private fun clearEntry(prefix: String) {
+        preferences.edit()
+            .remove("${prefix}_iv")
+            .remove("${prefix}_token")
+            .apply()
     }
 
     @Synchronized
