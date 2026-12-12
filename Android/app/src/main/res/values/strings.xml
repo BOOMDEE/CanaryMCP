@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">CanaryMCP</string>
-    <string name="accessibility_service_description">仅在用户手动武装一次性快照后，读取目标应用单个窗口的可见无障碍节点；密码或可编辑节点及其子节点文字会跳过。不会自动连续采集或执行点击手势。其他屏幕文字仍可能敏感。</string>
+    <string name="accessibility_service_label">CanaryMCP 远程屏幕读取与操作</string>
+    <string name="accessibility_service_description">仅当用户在 App 中分别开启远程屏幕读取或操作，并在手机逐次确认具体请求后，才读取当前活动窗口最多 100 个无障碍节点摘要，或执行已确认的屏幕动作。服务启用期间每 1.5 秒轮询已配对 Worker 等待请求；轮询本身不会读取屏幕。密码/可编辑节点及其子节点文字会跳过，其他屏幕文字仍可能敏感；读取结果会经 Worker 返回 MCP。</string>
 </resources>

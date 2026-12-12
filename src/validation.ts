@@ -16,7 +16,7 @@ function isBoundedString(value: unknown, maxLength: number): value is string {
   return typeof value === "string" && value.length <= maxLength;
 }
 
-function validAccessibilityNode(value: unknown): boolean {
+export function validateAccessibilityNode(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const node = value as Record<string, unknown>;
   if (!hasOnlyKeys(node, ["className", "clickable", "enabled", "bounds", "text", "description"])) return false;
@@ -92,7 +92,7 @@ function validCategoryPayload(category: ContextCategory, payload: Record<string,
   if (category === "accessibility") {
     return hasOnlyKeys(payload, ["packageName", "capturedAt", "nodes", "truncated"]) &&
       isBoundedString(payload.packageName, 200) && isTimestamp(payload.capturedAt) &&
-      Array.isArray(payload.nodes) && payload.nodes.length <= 100 && payload.nodes.every(validAccessibilityNode) &&
+      Array.isArray(payload.nodes) && payload.nodes.length <= 100 && payload.nodes.every(validateAccessibilityNode) &&
       typeof payload.truncated === "boolean";
   }
   return false;

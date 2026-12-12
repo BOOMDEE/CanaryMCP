@@ -1,10 +1,10 @@
 # API 参考
 
-所有 Worker JSON API 响应包含 `Cache-Control: no-store, private` 与 `X-Content-Type-Options: nosniff`。MCP endpoint 为 `/mcp`，使用 Streamable HTTP；REST endpoint 供 Android 配对、同步和配置 Webhook。
+所有 Worker JSON API 响应包含 `Cache-Control: no-store, private` 与 `X-Content-Type-Options: nosniff`。MCP endpoint 为 `/mcp`，使用 Streamable HTTP；REST endpoint 供 Android 配对、同步、设备动作轮询和配置 Webhook。
 
 ## 认证
 
-配对 `/v1/pair` 使用 body 中的 `pairingSecret`。Worker 拒绝短于 32 个字符的配对密钥；生产建议使用 32 个随机字节的 base64url 值。配对成功后返回两个一次性明文 bearer token：`deviceToken`（写入/管理）和 `mcpToken`（只读 MCP）。Worker 只把其 SHA-256 哈希保存在 D1；App 用 Android Keystore 加密保存明文。每个 token 绑定一台设备。
+配对 `/v1/pair` 使用 body 中的 `pairingSecret`。Worker 拒绝短于 32 个字符的配对密钥；生产建议使用 32 个随机字节的 base64url 值。配对成功后返回两个一次性明文 bearer token：`deviceToken`（设备上传/管理）和 `mcpToken`（读取上下文、排队有限手机动作及 MCP 工具）。Worker 只把其 SHA-256 哈希保存在 D1；App 用 Android Keystore 加密保存明文。每个 token 绑定一台设备。
 
 | 请求 | 所需令牌 | 权限 |
 | --- | --- | --- |
@@ -16,7 +16,11 @@
 | `GET /v1/webhook` | `mcpToken` | 仅返回 configured/enabled/更新时间。 |
 | `PUT /v1/webhook`、`DELETE /v1/webhook` | `deviceToken` | 配置/启停、删除目的地。 |
 | `DELETE /v1/device` | `deviceToken` | 撤销设备。 |
-| `POST /mcp` | `mcpToken` | MCP 工具读取快照或按权限向已配置 Webhook 发送文字。 |
+| `POST /v1/actions` | `mcpToken` | 校验并排队一个屏幕/SMS 动作；每台设备同时最多一个待处理请求。 |
+| `GET /v1/actions/{requestId}` | `mcpToken` | 查询动作状态；终态请求读取时原子删除，结果仅返回一次。 |
+| `GET /v1/device/actions/next` | `deviceToken` | 手机取出最早的未过期请求。 |
+| `POST /v1/device/actions/{requestId}/result` | `deviceToken` | 手机提交 completed/denied/failed 结果；只接受动作专属 schema。 |
+| `POST /mcp` | `mcpToken` | MCP 工具读取快照、排队受限手机动作，或向已配置 Webhook 发送文字。 |
 
 标准认证头：
 
@@ -25,6 +29,10 @@ Authorization: Bearer <deviceToken-or-mcpToken>
 ```
 
 不要把 token 放到 URL、query string、日志或示例配置中。
+
+MCP 令牌可排队有限手机动作，但实际执行始终由 Android 本地开关、系统权限和逐次手机确认控制；它不是设备上传/管理令牌，也不能绕过手机确认。
+
+每设备最多一个待处理动作；两分钟后过期。参数和结果以 JSON 临时存储在 D1：未处理参数会在手机下一次轮询、后续请求或五分钟 Cron 清理时删除；MCP 一次性读取终态结果后立即删除该行。未消费的结果正文在完成约 10–15 分钟后清除，终态/过期行在 24 小时后清理。短信正文和屏幕文字会经过此 Worker 队列。
 
 ## 配对
 
@@ -63,12 +71,33 @@ Content-Type: application/json
 
 允许类别：`location`、`battery`、`usage`、`accessibility`、`device`、`network`、`storage`。所有 payload 总字节上限 32 KiB；请求 body 上限 40 KiB；采集时间不允许超前超过五分钟，也不能早于七天。七类 payload 均按字段白名单和类型/数量边界校验；无障碍节点最多 100 个、使用情况 app 最多 15 个，未知属性（包括 SSID、IP、MAC、唯一设备标识）会被拒绝。成功返回 `202`，并设置 7 天后失效时间；同设备同类别会覆盖旧快照。
 
+## 手机动作队列
+
+`POST /v1/actions` 使用 MCP 令牌创建请求。请求只会排队，手机必须在线并完成本机授权/确认后才执行。每设备最多一个待处理请求，2 分钟未处理即过期；重复排队返回 `409 action_pending`。
+
+```json
+{"action":"screen.tap","args":{"x":5000,"y":5000}}
+```
+
+允许的动作与参数：
+
+| `action` | `args` | 边界 |
+| --- | --- | --- |
+| `screen.read`、`screen.back`、`screen.home` | `{}` | 屏幕读取最多返回当前活动窗口 100 个无障碍节点。 |
+| `screen.tap` | `x`, `y` | 整数坐标按屏幕宽/高归一化，范围 0–10000。 |
+| `screen.swipe` | `startX`, `startY`, `endX`, `endY`, `durationMs` | 坐标 0–10000；时长 100–1500 ms。 |
+| `screen.type` | `text` | 1–500 字符；手机确认后仅写入非密码的当前输入焦点。 |
+| `sms.read` | `limit`（1–20），可选 `address` | 最多 20 条；结果按 schema 校验。 |
+| `sms.send` | `address`, `text` | 号码 5–40 字符；正文 1–1600 字符。手机每次确认均显示完整号码与正文。 |
+
+`202` 返回 `{requestId, action, status: "pending", createdAt, expiresAt}`。MCP 用 `GET /v1/actions/{requestId}` 查询，状态可为 `pending`、`completed`、`denied`、`failed` 或 `expired`；读取终态时原子删除请求行，成功结果仅返回一次。手机通过 `GET /v1/device/actions/next` 拉取，并以 `POST /v1/device/actions/{requestId}/result` 回传 `completed`、`denied` 或 `failed`。动作参数和结果以 D1 JSON 临时存储：过期参数在下一次手机轮询、后续请求或五分钟 Cron 清理时删除；未消费结果正文在完成约 10–15 分钟后清除，队列行在 24 小时后清理。
+
 ## 快照与设备删除
 
-- `GET /v1/context` 用 MCP 只读令牌返回有效快照数组。
+- `GET /v1/context` 用 MCP 令牌返回有效快照数组。
 - `DELETE /v1/context/{category}` 仅接受白名单类别；移除对应记录。
 - `DELETE /v1/context` 移除所有快照，但不删除配对令牌或 Webhook。
-- `DELETE /v1/device` 删除设备及其关联快照、Webhook、投递审计与限流桶；旧 token 立即失效。
+- `DELETE /v1/device` 删除设备及其关联快照、动作队列、Webhook、投递审计与限流桶；旧 token 立即失效。
 
 ## Webhook 配置
 
@@ -90,9 +119,10 @@ Content-Type: application/json
 
 | HTTP | 错误 | 含义 |
 | --- | --- | --- |
-| `400` | `invalid_json` / `invalid_context` / `invalid_webhook_config` / `body_too_large` | body 无法解析、字段/类型不符合约束或超过长度。 |
+| `400` | `invalid_json` / `invalid_context` / `invalid_action` / `invalid_result` / `invalid_request_id` / `invalid_webhook_config` / `body_too_large` | body 无法解析、字段/类型不符合约束或超过长度。 |
 | `401` | `unauthorized` / `invalid_credentials` | bearer token 或配对 secret 错误。 |
-| `404` | `not_found` | 未知 endpoint。 |
+| `404` | `not_found` | 未知 endpoint 或动作请求已被消费/清理。 |
+| `409` | `action_pending` / `already_closed` | 当前设备已有待处理动作，或手机动作结果已提交。 |
 | `405` | `method_not_allowed` | 方法错误；`Allow` header 列出接受的方法。 |
 | `503` | `pairing_not_configured` / `webhook_not_configured` / `database_unavailable` | 缺少对应 Worker 配置或数据库不可用。 |
 | `500` | `internal_error` | 未分类服务端错误；不会回显请求内容和密钥。 |

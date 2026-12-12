@@ -1,6 +1,7 @@
 package com.boomdee.canarymcp
 
 import android.app.AppOpsManager
+import android.app.role.RoleManager
 import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
@@ -141,6 +142,12 @@ object DeviceCollectors {
         val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
             ?: return false
         return enabled.split(':').any { it.equals(component, ignoreCase = true) }
+    }
+
+    fun isSmsRoleHeld(context: Context): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_SMS) == true
+    } else {
+        android.provider.Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
     }
 
     fun savedAccessibilitySnapshot(context: Context): JSONObject? {

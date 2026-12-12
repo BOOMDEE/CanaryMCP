@@ -12,6 +12,21 @@ Android 端是用户控制的采集器，不会在后台自动扫描或定时上
 | 网络状态 | 当前 transport（Wi‑Fi/蜂窝/以太网/无/其他）、Internet/validated 与计费状态 | 仅调用 `ConnectivityManager` 读取当下状态；不读取 SSID、IP、MAC、路由或浏览记录。Android 官方说明 `ConnectivityManager` / `NetworkCapabilities` 可用于读取当前网络快照：[网络状态指南](https://developer.android.com/develop/connectivity/network-ops/reading-network-state)。 |
 | 存储空间 | 内部存储总量、可用量，向下按 64 MiB 取整，并标记是否低于 1 GiB | 不读取目录、文件名或文件内容。 |
 
+## 远程屏幕与短信操作
+
+这两类请求走 MCP → Worker/D1 → 手机，不是手动快照同步。手机需联网并已配对；每个请求两分钟后过期。MCP 只排队请求，不能绕过手机上的确认。
+
+| 能力 | App 授权 | 手机确认内容与边界 |
+| --- | --- | --- |
+| 远程屏幕读取 | 单独开关 + Android 无障碍服务 | 每次请求显示确认；读取当前活动窗口最多 100 个无障碍节点，不截取屏幕图像；过滤密码/可编辑节点及其子节点文字，其他屏幕文字仍可能敏感。结果发回配对 Worker/MCP。 |
+| 远程屏幕操作 | 与读取分开的开关 + Android 无障碍服务 | 点按、滑动、返回、Home、输入文字均逐次确认；确认框显示动作、坐标或完整文本。密码字段不接受输入；手势可能中断当前触摸。 |
+| 短信读取 | 单独开关 + 默认短信角色 + `READ_SMS` | 每次读取前确认，最多返回 20 条，可按号码筛选；消息正文可能含验证码或私人信息，并会经 Worker 返回 MCP。 |
+| 短信发送 | 单独开关 + `SEND_SMS` | 每条发送前，手机显示完整收件号码和正文并等待确认；拒绝即不发送。运营商可能收费，长短信可能拆成多条；“已交给系统”不表示对方已收到。 |
+
+启用远程屏幕开关且系统无障碍服务已开启时，服务每 1.5 秒轮询一次 Worker，只在手机出现逐次确认后才读取/操作。若只启用短信能力，CanaryMCP 必须保持前台才能轮询并显示确认；离线或 App 未运行时请求会过期。结果只可由 MCP 读取一次，D1 约 10 分钟后清除结果正文/屏幕文字、24 小时后清理请求记录；待处理短信正文最长随请求保留到过期清理。
+
+`READ_SMS` 是 Android 的 hard-restricted 权限，安装器可能不允许授予；默认短信角色也可能因设备或 App 组件资格被系统拒绝。CanaryMCP 不是完整短信/MMS 客户端，申请前会说明这一点。Google Play 对 SMS 权限有核心功能和申报要求；无障碍自动化也受严格限制，当前实现不能据此视为可上架。参见 [Android 默认短信应用要求](https://developer.android.com/reference/android/provider/Telephony)、[RoleManager](https://developer.android.com/reference/android/app/role/RoleManager)、[READ_SMS 权限](https://developer.android.com/reference/android/Manifest.permission#READ_SMS)、[AccessibilityService](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService)、[Google Play SMS 政策](https://support.google.com/googleplay/android-developer/answer/10208820) 与 [无障碍 API 政策](https://support.google.com/googleplay/android-developer/answer/10964491)。
+
 ## 权限撤销与删除
 
 在 App 关闭类别会请求删除 Worker 上对应类别的快照。关闭精确位置会先请求删除旧精确快照，大致坐标需你再次手动同步才会上传。撤销位置、使用情况或无障碍系统权限后，App 返回前台时会关闭对应类别并请求删除旧快照；网络失败时服务端删除不能保证即时完成。按“删除所有快照”可请求删除全部云端上下文并清除本地待同步无障碍快照。撤销设备会删除该设备的上下文、令牌、Webhook 配置、投递历史与限流记录，并清除本地 Keystore 凭证。
@@ -20,7 +35,7 @@ Android 端是用户控制的采集器，不会在后台自动扫描或定时上
 
 ## 配对令牌
 
-配对生成两个随机 bearer token：设备写入令牌用于 Android 上传/删除，MCP 只读令牌只读该设备数据。Android Keystore 使用 AES-GCM 加密本地令牌和本地 Webhook 配置；D1 只保留读/写令牌哈希，Webhook 目标与签名 key 由单独 Worker secret 做设备绑定 AES-GCM 加密。MCP 只读令牌等同访问凭证，只给可信客户端。
+配对生成两个随机 bearer token：设备令牌用于 Android 上传/删除，MCP 令牌可读取该设备上下文并排队有限的手机动作请求；屏幕/短信仍需 App 独立授权和逐次手机确认。Android Keystore 使用 AES-GCM 加密本地令牌和本地 Webhook 配置；D1 只保留令牌哈希，Webhook 目标与签名 key 由单独 Worker secret 做设备绑定 AES-GCM 加密。MCP 令牌等同访问凭证，只给可信客户端。
 
 ## 无障碍能力的重要风险
 

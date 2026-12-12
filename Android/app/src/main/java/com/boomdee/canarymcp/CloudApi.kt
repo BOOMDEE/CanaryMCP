@@ -10,6 +10,7 @@ import org.json.JSONObject
 import java.net.URI
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.Instant
 
 private object DeviceMutationLock {
     val mutex = Mutex()
@@ -82,6 +83,32 @@ class CloudApi(private val baseUrl: String, private val token: String? = null) {
 
     suspend fun deleteWebhook() = withContext(Dispatchers.IO) {
         request(method = "DELETE", path = "/v1/webhook", authenticated = true)
+    }
+
+    internal suspend fun nextDeviceAction(): PendingPhoneAction? = withContext(Dispatchers.IO) {
+        val response = request(method = "GET", path = "/v1/device/actions/next", authenticated = true)
+        val pending = response.optJSONObject("request") ?: return@withContext null
+        val requestId = pending.optString("requestId")
+        val action = pending.optString("action")
+        val expiresAt = runCatching { Instant.parse(pending.optString("expiresAt")) }.getOrNull() ?: return@withContext null
+        if (requestId.isBlank() || action.isBlank()) return@withContext null
+        PendingPhoneAction(requestId, action, pending.optJSONObject("args") ?: org.json.JSONObject(), expiresAt)
+    }
+
+    internal suspend fun isDeviceActionPending(requestId: String): Boolean = withContext(Dispatchers.IO) {
+        request(method = "GET", path = "/v1/device/actions/next", authenticated = true)
+            .optJSONObject("request")?.optString("requestId") == requestId
+    }
+
+    internal suspend fun completeDeviceAction(requestId: String, status: String, result: org.json.JSONObject? = null) = withContext(Dispatchers.IO) {
+        val body = org.json.JSONObject().put("status", status)
+        if (result != null) body.put("result", result)
+        request(
+            method = "POST",
+            path = "/v1/device/actions/$requestId/result",
+            body = body,
+            authenticated = true,
+        )
     }
 
     suspend fun sync(context: Context, preferences: android.content.SharedPreferences): SyncResult = withContext(Dispatchers.IO) {

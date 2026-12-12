@@ -4,7 +4,7 @@
 
 ## 中文
 
-CanaryMCP 把 Android 设备上下文、Cloudflare Worker/D1 与 Remote MCP 接起来：用户逐类开启权限，手动采集并同步；已配对的 MCP 客户端只能读取该设备的数据。设备所有者还可单独配置一个 Webhook，让 AI 在用户明确要求时发出短文本。
+CanaryMCP 将 Android 手机与 Cloudflare Worker/D1、Remote MCP 连接：设备上下文由用户逐类授权并手动同步；另可独立授权 MCP 请求屏幕读取/操作及短信读取/发送，手机对每次动作逐项确认。MCP 令牌也可让 AI 向设备所有者配置的单一 Webhook 发送短文本（仅在用户明确要求时）。
 
 > **状态：`0.2.1` 为待审阅候选；`v0.2.0` 已于 2026-11-14 公开发布。** 拟议 tag 为 `v0.2.1`。首个签名 Android APK 候选已构建并通过本地验签，但生产 Cloudflare、Android 真机权限、外部 MCP 客户端和收件端签名尚未端到端验证；公开 Release 仍须审阅确切 tag、notes 与附件，并完成 `PRE-RELEASE-CHECKLIST.md` 中的阻塞项。
 
@@ -16,11 +16,13 @@ CanaryMCP 把 Android 设备上下文、Cloudflare Worker/D1 与 Remote MCP 接�
 | 位置 | 经纬度、精度选项、准确度、provider、采集时间 | 大致位置网格化且排除 GPS provider；精确位置需另开系统权限；无后台位置/轨迹。 |
 | 使用情况 | 最近 24 小时最多 15 个活跃应用的包名、前台时长、最近使用时间 | 需要 Android Usage Access 与 App 开关。 |
 | 无障碍快照 | 单个窗口树摘要，节点/文字数量有上限 | 默认关闭；用户须在 App 主动武装一次；2 分钟超时；过滤密码节点文字；仍可能读到敏感屏幕内容，且分发政策未确认。 |
+| 远程屏幕读取/操作 | 当前活动窗口最多 100 个无障碍节点；点按、滑动、返回、Home、输入文字 | 读取与操作分别开关；无障碍服务每 1.5 秒轮询；每次请求在手机逐项确认；结果经配对 Worker 返回 MCP。 |
+| 短信读取/发送 | 最近最多 20 条短信；可发送单条或分段短信 | 读取与发送分别开关；每次读取/每条发送均须手机确认；读取要求默认短信角色与 `READ_SMS`，发送要求 `SEND_SMS`；系统/安装来源可能拒绝，发送可能收费。 |
 | 设备摘要 | 厂商/型号、Android 与 App 版本、语言、时区 | 不读取 IMEI、Android ID、序列号或广告 ID。 |
 | 网络 | 当前传输类型、Internet/validated/metered 状态 | 不读取 SSID、IP、MAC、DNS 或路由。 |
 | 存储 | 内部存储总量/可用量、低空间标记 | 按 64 MiB 取整；不读取文件或目录。 |
 
-所有数据类别默认关闭；没有后台采集或定时同步。上传由“同步已授权数据”按钮触发。Worker 对七类载荷分别验证字段白名单、类型与数量，并将每设备每类别最新值保存最多 7 天；用户关闭类别、删除全部快照或撤销设备时，App 会请求云端删除。离线删除无法保证实时完成。
+所有设备上下文类别默认关闭；没有后台采集或定时上下文同步，上传由“同步已授权数据”按钮触发。启用远程屏幕能力时，无障碍服务会后台每 1.5 秒轮询 Worker，但只有用户逐次确认后才读取/操作屏幕；仅启用短信时 App 必须保持前台轮询。动作请求两分钟过期，MCP 结果一次性读取，结果正文约 10 分钟后清除、队列记录 24 小时后清理。Worker 对七类上下文载荷分别验证字段白名单、类型与数量，并将每设备每类别最新值保存最多 7 天；用户关闭类别、删除全部快照或撤销设备时，App 会请求云端删除。离线删除无法保证实时完成。
 
 ### Remote MCP 工具
 
@@ -31,6 +33,9 @@ CanaryMCP 把 Android 设备上下文、Cloudflare Worker/D1 与 Remote MCP 接�
 | `get_webhook_status` | 返回 Webhook 配置/启用状态 | 不返回目标 URL 或签名密钥。 |
 | `get_webhook_delivery_history` | 返回最近十次投递时间与 HTTP 结果 | 不保存/返回正文、目标或密钥。 |
 | `send_webhook_message` | 向 App 所有者已设置的唯一目标发送 `title` 和 `message` | 只有用户明确要求发送时才调用；AI 不能给 URL、附带设备数据或修改 header。每设备每分钟最多 5 次、每小时最多 20 次。 |
+| `request_screen_read` / `request_screen_action` | 请求读取屏幕或执行一个屏幕动作 | 仅在用户明确要求时调用；每个请求必须在手机确认。 |
+| `request_sms_read` / `request_sms_send` | 请求读取最多 20 条短信或发送短信 | 仅在用户明确要求时调用；短信读取/发送分别授权，每条请求均须手机确认。 |
+| `get_phone_action_result` | 获取手机动作执行状态和结果 | MCP 一次性读取终态结果；请求与结果有短期保留。 |
 
 Webhook 默认关闭。目标必须是 HTTPS/DNS 主机名（443），拒绝常见 IP 字面量、内网名称、用户名密码和重定向；配置以 AES-GCM 加密在 D1 中保存，可选 HMAC-SHA256 签名。当前 Worker 没有私网 VPC 绑定，依赖 Cloudflare 普通出站代理限制；应用自身不做 DNS pinning，因此只应配置可信的公网服务。详情和风险边界见[安全说明](docs/guide/privacy-security.md)与[Webhook 指南](docs/guide/webhooks.md)。
 
@@ -68,9 +73,9 @@ cd Android
 ./gradlew assembleDebug
 ```
 
-配对后设备写入 token、MCP 只读 token 与 Webhook 本地配置分别由 Android Keystore 加密。复制 MCP token 是显式操作，剪贴板会在 1 分钟后尝试清除；Webhook URL 默认遮蔽并可短暂显示。App 恢复前台时会向 Worker 回查 Webhook 状态。关闭类别会在共享互斥锁下请求删除，避免旧删除请求覆盖新同步。
+配对后设备令牌、MCP 令牌与 Webhook 本地配置由 Android Keystore 加密。MCP 令牌可读取已配对上下文并排队受限手机动作，但不能绕过每次手机确认。撤销配对会清空本地类别与远程动作授权开关；系统权限/默认短信角色仍需在 Android 设置中管理。复制 MCP 令牌是显式操作，剪贴板会在 1 分钟后尝试清除；Webhook URL 默认遮蔽并可短暂显示。App 恢复前台时会向 Worker 回查 Webhook 状态。关闭类别会在共享互斥锁下请求删除，避免旧删除请求覆盖新同步。
 
-`v0.2.1` 候选 APK 已完成签名 Release 构建和本地证书校验，但尚未进行真机测试，也不代表应用商店政策已确认。不要把 Debug APK 当作发行附件。无障碍服务涉及高敏感信息，公开发布前必须确认产品用途与应用商店规则。
+`v0.2.1` 候选 APK 已完成签名 Release 构建和本地证书校验，但本轮远程屏幕/短信改动仅做 Debug 编译，尚未真机验证；短信角色及 `READ_SMS` 可能因 App 不是完整短信/MMS 客户端而被系统拒绝。不要把 Debug APK 当作发行附件。无障碍与短信能力涉及高敏感信息，公开发布前须确认产品用途及应用商店规则。
 
 ### 文档站
 
@@ -107,7 +112,7 @@ Worker 单元测试、静态文档构建和 Wrangler dry-run 不等同于生产 
 
 ## English
 
-CanaryMCP connects Android device context to a Cloudflare Worker/D1 backend and a Remote MCP endpoint. The owner opts into each category and starts every upload manually. Paired MCP clients can read only that device. The owner may separately configure one webhook destination so an AI client can send short text when the user explicitly asks.
+CanaryMCP connects Android to a Cloudflare Worker/D1 backend and Remote MCP. Device context is opted into by category and synced manually. The owner can separately authorize MCP screen read/control and SMS read/send; the phone confirms each individual action. The MCP token can also send short text to one app-configured webhook only when the user explicitly asks.
 
 > **Status: `0.2.1` is a candidate under review; `v0.2.0` was publicly released on 2026-11-14.** Proposed tag: `v0.2.1`. The first signed Android APK candidate has been built and locally verified, but production Cloudflare, real-device permission flows, external MCP interoperability, and receiver-side signature checks have not been end-to-end tested. Review the exact tag, notes, and attachments and resolve the blockers in `PRE-RELEASE-CHECKLIST.md` before public release.
 
@@ -119,11 +124,13 @@ CanaryMCP connects Android device context to a Cloudflare Worker/D1 backend and 
 | Location | Coordinates, precision choice, accuracy, provider, capture time | Approximate mode rounds coordinates and excludes GPS; precise mode needs a separate system permission; no background tracking or route history. |
 | App usage | Up to 15 active packages from the last 24 hours, foreground duration, last-used time | Requires Android Usage Access and an app opt-in. |
 | Accessibility snapshot | A bounded one-window node-tree summary | Off by default; one-shot arming by the owner; 2-minute expiry; password node text is skipped. Other visible text may still be sensitive; distribution-policy review is pending. |
+| Remote screen read/control | Up to 100 active-window accessibility nodes; tap, swipe, Back, Home, and text entry | Separate read/control toggles; the service polls every 1.5 seconds; each request is confirmed on the phone; results return through the paired Worker to MCP. |
+| SMS read/send | Up to 20 recent messages; sends one or multipart SMS | Separate toggles; each read/message requires phone confirmation. Reading requires the default SMS role and `READ_SMS`; sending requires `SEND_SMS`. Android/installer may refuse access; carrier charges may apply. |
 | Device summary | Manufacturer/model, Android/App version, locale, time zone | No IMEI, Android ID, serial number, or advertising ID. |
 | Network | Active transport, Internet/validated/metered state | No SSID, IP, MAC, DNS, or routes. |
 | Storage | Internal total/available bytes and low-space flag | Rounded to 64 MiB; no file or directory reads. |
 
-Every category is off by default. There is no background collection or scheduled upload; the owner taps **Sync authorized data**. The Worker validates an allowlist, types, and item counts for all seven categories. D1 keeps only the latest snapshot per device/category for up to seven days. Disabling a category, deleting all context, or revoking a device requests cloud deletion; offline deletion cannot be guaranteed immediately.
+Every context category is off by default. There is no background context collection or scheduled context upload; the owner taps **Sync authorized data**. When remote screen access is enabled, the accessibility service polls the Worker every 1.5 seconds, but reads/gestures only after a per-action phone confirmation. If only SMS is enabled, the app must remain in the foreground to poll. Requests expire after two minutes; MCP consumes results once, result bodies are cleared after about 10 minutes, and queue rows after 24 hours. The Worker validates an allowlist, types, and item counts for all seven context categories. D1 keeps only the latest snapshot per device/category for up to seven days. Disabling a category, deleting all context, or revoking a device requests cloud deletion; offline deletion cannot be guaranteed immediately.
 
 ### Remote MCP tools
 
@@ -134,6 +141,9 @@ Every category is off by default. There is no background collection or scheduled
 | `get_webhook_status` | Read configured/enabled state | No destination URL or signing key. |
 | `get_webhook_delivery_history` | Read the latest ten times and HTTP outcomes | No body, destination, or key is retained/returned. |
 | `send_webhook_message` | Send `title` and `message` to the single app-configured destination | Call only after the user explicitly asks; no AI-supplied URL, device context, or custom headers. Per-device limits: 5/minute and 20/hour. |
+| `request_screen_read` / `request_screen_action` | Request a screen read or one screen action | Call only on explicit user request; each request needs confirmation on the phone. |
+| `request_sms_read` / `request_sms_send` | Request up to 20 messages or send an SMS | Call only on explicit user request; read/send are separately authorized and each request needs phone confirmation. |
+| `get_phone_action_result` | Retrieve phone action status/result | MCP consumes a terminal result once; requests and results are retained briefly. |
 
 Webhook is off by default. Its destination must be an HTTPS DNS hostname on port 443; common IP literals, internal names, userinfo, and redirects are rejected. The destination is AES-GCM encrypted in D1 and may use an HMAC-SHA256 signature. The current Worker has no private VPC binding and relies on Cloudflare's normal outbound proxy boundary; the app does not pin DNS resolutions, so use only a trusted public service. See [Privacy & security](docs/en/guide/privacy-security.md) and the [Webhook guide](docs/en/guide/webhooks.md).
 
@@ -171,9 +181,9 @@ cd Android
 ./gradlew assembleDebug
 ```
 
-Android Keystore encrypts the device-write token, MCP-read-only token, and local webhook settings. Copying the MCP token is explicit; the clipboard is cleared after one minute when possible. The webhook URL is masked by default. On resume, the app checks webhook state from the Worker. Category deletion is serialized with sync and re-checks the latest owner preference before sending.
+Android Keystore encrypts the device token, MCP token, and local webhook settings. The MCP token can read paired context and enqueue bounded phone actions, but cannot bypass each phone confirmation. Revoking pairing clears local category and remote-action toggles; system permissions/default SMS role remain managed in Android settings. Copying the MCP token is explicit; the clipboard is cleared after one minute when possible. The webhook URL is masked by default. On resume, the app checks webhook state from the Worker. Category deletion is serialized with sync and re-checks the latest owner preference before sending.
 
-The `v0.2.1` candidate APK has been built and its certificate verified locally; it has not been tested on a real device or reviewed against app-store policy. Never use a Debug APK as a production release. Accessibility-service usage is highly sensitive and needs product-purpose and app-store policy review.
+The `v0.2.1` candidate APK has been built and its certificate verified locally, but this remote screen/SMS change has only passed a Debug build and has not been tested on a real device. Android may reject the SMS role or `READ_SMS` because the app is not a full SMS/MMS client. Never use a Debug APK as a production release. Accessibility/SMS use is highly sensitive and needs product-purpose and app-store policy review.
 
 ### Documentation site
 

@@ -1,7 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { authenticate, getContext, getWebhook, listContext, listWebhookDeliveries, toPublicContext, touchDevice } from "./db.js";
+import { authenticate, consumeActionResult, getAction, getContext, getWebhook, listContext, listWebhookDeliveries, nextAction, toPublicContext, touchDevice } from "./db.js";
+import { resultWithinLimit, validateActionRequest, validateActionResult, type DeviceAction } from "./actions.js";
 import { createBearerToken, constantTimeSecretMatch, decryptWebhookConfig, encryptWebhookConfig, sha256Base64Url, signWebhookBody } from "./security.js";
 import { isContextCategory, validLabel, validateContextInput, validateWebhookConfiguration, validateWebhookMessage } from "./validation.js";
 import { CONTEXT_CATEGORIES, type ContextCategory, type Env } from "./types.js";
@@ -14,10 +15,19 @@ const JSON_HEADERS = {
 const MAX_PAIR_BODY = 4 * 1024;
 const MAX_CONTEXT_BODY = 40 * 1024;
 const MAX_WEBHOOK_CONFIG_BODY = 8 * 1024;
+const MAX_ACTION_BODY = 8 * 1024;
 const RETENTION_DAYS = 7;
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
+}
+
+function actionPublic(row: { id: string; action: string; args_json: string | null; result_json: string | null; status: string; created_at: string; expires_at: string; completed_at: string | null; result_consumed_at: string | null }) {
+  let args: unknown;
+  let result: unknown;
+  try { if (row.args_json !== null) args = JSON.parse(row.args_json); } catch { /* fail closed */ }
+  try { if (row.result_json !== null) result = JSON.parse(row.result_json); } catch { /* fail closed */ }
+  return { requestId: row.id, action: row.action, ...(args === undefined ? {} : { args }), status: row.status, createdAt: row.created_at, expiresAt: row.expires_at, completedAt: row.completed_at, resultConsumedAt: row.result_consumed_at, ...(result === undefined ? {} : { result }) };
 }
 
 function methodNotAllowed(allow: string): Response {
@@ -252,8 +262,148 @@ async function sendConfiguredWebhook(
   return webhookToolResult(text, result, !delivered);
 }
 
+async function enqueueAction(request: Request, env: Env, deviceId: string): Promise<Response> {
+  let input: unknown;
+  try { input = await readJsonBounded(request, MAX_ACTION_BODY); } catch (error) {
+    return json({ error: error instanceof RangeError ? "body_too_large" : "invalid_json" }, 400);
+  }
+  const validated = validateActionRequest(input);
+  if (!validated) return json({ error: "invalid_action" }, 400);
+  const now = new Date();
+  const row = { id: crypto.randomUUID(), createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + 2 * 60_000).toISOString() };
+  try {
+    await env.DB.prepare("UPDATE device_action_requests SET status = 'expired', args_json = NULL, completed_at = ?1 WHERE device_id = ?2 AND status = 'pending' AND expires_at <= ?1")
+      .bind(row.createdAt, deviceId).run();
+    await env.DB.prepare("INSERT INTO device_action_requests (id, device_id, action, args_json, status, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6)")
+      .bind(row.id, deviceId, validated.action, JSON.stringify(validated.args), row.createdAt, row.expiresAt).run();
+  } catch (error) {
+    if (String(error).toLowerCase().includes("unique")) return json({ error: "action_pending" }, 409);
+    throw error;
+  }
+  return json({ requestId: row.id, action: validated.action, status: "pending", createdAt: row.createdAt, expiresAt: row.expiresAt }, 202);
+}
+
+async function readActionResult(env: Env, deviceId: string, id: string): Promise<Response> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(id)) return json({ error: "invalid_request_id" }, 400);
+  const row = await consumeActionResult(env, deviceId, id);
+  return row ? json(actionPublic(row)) : json({ error: "not_found" }, 404);
+}
+
+async function getDeviceAction(env: Env, deviceId: string): Promise<Response> {
+  const row = await nextAction(env, deviceId);
+  if (!row) return json({ request: null });
+  let args: unknown = {};
+  try { args = row.args_json === null ? {} : JSON.parse(row.args_json); } catch { return json({ request: null }); }
+  return json({ request: { requestId: row.id, action: row.action, args, status: row.status, createdAt: row.created_at, expiresAt: row.expires_at } });
+}
+
+async function writeDeviceActionResult(request: Request, env: Env, deviceId: string, id: string): Promise<Response> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(id)) return json({ error: "invalid_request_id" }, 400);
+  let input: unknown;
+  try { input = await readJsonBounded(request, 32 * 1024 + 2048); } catch (error) {
+    return json({ error: error instanceof RangeError ? "body_too_large" : "invalid_json" }, 400);
+  }
+  if (!input || typeof input !== "object" || Array.isArray(input)) return json({ error: "invalid_result" }, 400);
+  const body = input as Record<string, unknown>;
+  if (Object.keys(body).some((key) => !["status", "result"].includes(key)) || !["completed", "denied", "failed"].includes(String(body.status))) return json({ error: "invalid_result" }, 400);
+  const row = await getAction(env, deviceId, id);
+  if (!row) return json({ error: "not_found" }, 404);
+  const status = body.status as "completed" | "denied" | "failed";
+  const result = body.result === undefined ? {} : body.result;
+  if (status === "completed" && (!validateActionResult(row.action as DeviceAction, result) || !resultWithinLimit(result))) return json({ error: "invalid_result" }, 400);
+  if (status !== "completed" && body.result !== undefined && (!validateActionResult(row.action as DeviceAction, result) || !resultWithinLimit(result))) return json({ error: "invalid_result" }, 400);
+  const stored = body.result === undefined ? null : JSON.stringify(result);
+  const completedAt = new Date().toISOString();
+  const updated = await env.DB.prepare("UPDATE device_action_requests SET status = ?1, result_json = ?2, args_json = NULL, completed_at = ?3 WHERE id = ?4 AND device_id = ?5 AND status = 'pending'")
+    .bind(status, stored, completedAt, id, deviceId).run();
+  if (!updated.meta.changes) return json({ error: "already_closed" }, 409);
+  return json({ ok: true, status }, 200);
+}
+
 async function handleMcp(request: Request, env: Env, device: { id: string; label: string }) {
   const server = new McpServer({ name: "CanaryMCP", version: "0.2.1" });
+  const queue = async (action: string, args: Record<string, unknown>) => {
+    const id = crypto.randomUUID();
+    const now = new Date();
+    const createdAt = now.toISOString();
+    const expiresAt = new Date(now.getTime() + 2 * 60_000).toISOString();
+    try {
+      await env.DB.prepare("UPDATE device_action_requests SET status = 'expired', args_json = NULL, completed_at = ?1 WHERE device_id = ?2 AND status = 'pending' AND expires_at <= ?1")
+        .bind(createdAt, device.id).run();
+      await env.DB.prepare("INSERT INTO device_action_requests (id, device_id, action, args_json, status, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6)")
+        .bind(id, device.id, action, JSON.stringify(args), createdAt, expiresAt).run();
+    } catch (error) {
+      if (String(error).toLowerCase().includes("unique")) return webhookToolResult("A phone action is already pending.", { error: "action_pending" }, true);
+      throw error;
+    }
+    return webhookToolResult("The action was queued for phone-side handling and confirmation.", { requestId: id, action, status: "pending", createdAt, expiresAt });
+  };
+  server.registerTool(
+    "request_screen_read",
+    {
+      description: "Queue a screen accessibility snapshot request. Call only when the user explicitly asks to read the phone screen; the phone's screen-reading permission remains independent. This only queues the request; the phone must confirm before reading.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async () => queue("screen.read", {}),
+  );
+  server.registerTool("request_screen_action", {
+    description: "Queue one screen action for the phone. Call only when the user explicitly asks; screen actions require phone-side confirmation and this tool cannot bypass it. This only queues the request; the phone must confirm before acting.",
+    inputSchema: z.object({
+      action: z.enum(["screen.tap", "screen.swipe", "screen.back", "screen.home", "screen.type"]),
+      x: z.number().int().min(0).max(10000).optional(),
+      y: z.number().int().min(0).max(10000).optional(),
+      startX: z.number().int().min(0).max(10000).optional(),
+      startY: z.number().int().min(0).max(10000).optional(),
+      endX: z.number().int().min(0).max(10000).optional(),
+      endY: z.number().int().min(0).max(10000).optional(),
+      durationMs: z.number().int().min(100).max(1500).optional(),
+      text: z.string().min(1).max(500).optional(),
+    }).strict(),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  }, async (input) => {
+    const { action, ...args } = input;
+    const checked = validateActionRequest({ action, args });
+    return checked
+      ? queue(action, checked.args)
+      : webhookToolResult("Invalid screen action parameters.", { error: "invalid_action" }, true);
+  });
+  server.registerTool(
+    "request_sms_read",
+    {
+      description: "Queue an SMS read request only when the user explicitly asks; SMS read permission is independent and the phone handles it locally. This only queues the request; the phone must confirm before reading.",
+      inputSchema: z.object({ limit: z.number().int().min(1).max(20), address: z.string().max(40).optional() }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async (input) => {
+      const checked = validateActionRequest({ action: "sms.read", args: input });
+      return checked ? queue("sms.read", checked.args) : webhookToolResult("Invalid SMS read parameters.", { error: "invalid_action" }, true);
+    },
+  );
+  server.registerTool(
+    "request_sms_send",
+    {
+      description: "Queue an SMS send request only when the user explicitly asks. This only queues the request; the phone must display the number and body and obtain confirmation for every send; no parameter can skip that confirmation.",
+      inputSchema: z.object({ address: z.string().min(5).max(40), text: z.string().min(1).max(1600) }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    async (input) => {
+      const checked = validateActionRequest({ action: "sms.send", args: input });
+      return checked ? queue("sms.send", checked.args) : webhookToolResult("Invalid SMS send parameters.", { error: "invalid_action" }, true);
+    },
+  );
+  server.registerTool(
+    "get_phone_action_result",
+    {
+      description: "Read the status of a queued phone action. A terminal result is atomically consumed and returned only once.",
+      inputSchema: z.object({ requestId: z.string().uuid() }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ requestId }) => {
+      const response = await consumeActionResult(env, device.id, requestId);
+      if (!response) return webhookToolResult("Phone action request not found.", { error: "not_found" }, true);
+      return webhookToolResult(JSON.stringify(actionPublic(response)), actionPublic(response));
+    },
+  );
   server.tool(
     "read_device_context",
     "Read one context category that this paired device owner explicitly enabled and manually synced. Each category contains at most one latest snapshot and expires after seven days. Choose only the category needed; never infer missing categories.",
@@ -350,6 +500,30 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
     await touchDevice(env, device.id);
     return handleMcp(request, env, device);
   }
+  if (url.pathname === "/v1/actions" || url.pathname.startsWith("/v1/actions/")) {
+    if (!["GET", "POST"].includes(request.method)) return methodNotAllowed("GET, POST");
+    const device = await authenticate(request, env, "read");
+    if (!device) return json({ error: "unauthorized" }, 401);
+    await touchDevice(env, device.id);
+    if (url.pathname === "/v1/actions" && request.method === "POST") return enqueueAction(request, env, device.id);
+    if (url.pathname.startsWith("/v1/actions/") && request.method === "GET") return readActionResult(env, device.id, url.pathname.slice("/v1/actions/".length));
+    return methodNotAllowed("GET, POST");
+  }
+  if (url.pathname === "/v1/device/actions/next") {
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    const device = await authenticate(request, env, "write");
+    if (!device) return json({ error: "unauthorized" }, 401);
+    await touchDevice(env, device.id);
+    return getDeviceAction(env, device.id);
+  }
+  if (url.pathname.startsWith("/v1/device/actions/") && url.pathname.endsWith("/result")) {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    const device = await authenticate(request, env, "write");
+    if (!device) return json({ error: "unauthorized" }, 401);
+    await touchDevice(env, device.id);
+    const id = url.pathname.slice("/v1/device/actions/".length, -"/result".length);
+    return writeDeviceActionResult(request, env, device.id, id);
+  }
   if (url.pathname === "/v1/webhook") {
     if (!["GET", "PUT", "DELETE"].includes(request.method)) return methodNotAllowed("GET, PUT, DELETE");
     const scope = request.method === "GET" ? "read" : "write";
@@ -409,10 +583,17 @@ export default {
     }
   },
   async scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext): Promise<void> {
+    const now = new Date().toISOString();
     context.waitUntil(
       Promise.all([
         env.DB.prepare("DELETE FROM context_latest WHERE expires_at <= ?1")
-          .bind(new Date().toISOString()).run(),
+          .bind(now).run(),
+        env.DB.prepare("UPDATE device_action_requests SET status = 'expired', args_json = NULL, completed_at = ?1 WHERE status = 'pending' AND expires_at <= ?1")
+          .bind(now).run(),
+        env.DB.prepare("UPDATE device_action_requests SET result_json = NULL WHERE status IN ('completed', 'denied', 'failed') AND completed_at <= ?1 AND result_json IS NOT NULL")
+          .bind(new Date(Date.now() - 10 * 60_000).toISOString()).run(),
+        env.DB.prepare("DELETE FROM device_action_requests WHERE status IN ('completed', 'denied', 'failed', 'expired') AND COALESCE(completed_at, expires_at) <= ?1")
+          .bind(new Date(Date.now() - 24 * 60 * 60_000).toISOString()).run(),
         env.DB.prepare("DELETE FROM webhook_deliveries WHERE created_at <= ?1")
           .bind(new Date(Date.now() - 30 * 24 * 60 * 60_000).toISOString()).run(),
         env.DB.prepare("DELETE FROM webhook_rate_limits WHERE bucket_start <= ?1")

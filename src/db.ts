@@ -1,4 +1,4 @@
-import type { ContextRecord, DeviceRecord, Env, WebhookRecord } from "./types.js";
+import type { ContextRecord, DeviceActionRecord, DeviceRecord, Env, WebhookRecord } from "./types.js";
 import { sha256Base64Url } from "./security.js";
 import { validateContextInput } from "./validation.js";
 
@@ -33,6 +33,41 @@ export async function getContext(
 export async function touchDevice(env: Env, deviceId: string): Promise<void> {
   await env.DB.prepare("UPDATE devices SET last_seen_at = ?1 WHERE id = ?2")
     .bind(new Date().toISOString(), deviceId).run();
+}
+
+export async function getAction(env: Env, deviceId: string, id: string): Promise<DeviceActionRecord | null> {
+  const row = await env.DB.prepare(
+    "SELECT id, device_id, action, args_json, result_json, status, created_at, expires_at, completed_at, result_consumed_at FROM device_action_requests WHERE id = ?1 AND device_id = ?2",
+  ).bind(id, deviceId).first<DeviceActionRecord>();
+  if (!row) return null;
+  if (row.status === "pending" && row.expires_at <= new Date().toISOString()) {
+    const completedAt = new Date().toISOString();
+    await env.DB.prepare("UPDATE device_action_requests SET status = 'expired', args_json = NULL, completed_at = ?1 WHERE id = ?2 AND device_id = ?3 AND status = 'pending'")
+      .bind(completedAt, id, deviceId).run();
+    return { ...row, status: "expired", args_json: null, completed_at: completedAt };
+  }
+  return row;
+}
+
+export async function consumeActionResult(env: Env, deviceId: string, id: string): Promise<DeviceActionRecord | null> {
+  const resultCutoff = new Date(Date.now() - 10 * 60_000).toISOString();
+  await env.DB.prepare(
+    "UPDATE device_action_requests SET result_json = NULL WHERE id = ?1 AND device_id = ?2 AND status IN ('completed', 'denied', 'failed') AND completed_at <= ?3",
+  ).bind(id, deviceId, resultCutoff).run();
+  const consumed = await env.DB.prepare(
+    "DELETE FROM device_action_requests WHERE id = ?1 AND device_id = ?2 AND status IN ('completed', 'denied', 'failed') RETURNING id, device_id, action, args_json, result_json, status, created_at, expires_at, completed_at, result_consumed_at",
+  ).bind(id, deviceId).first<DeviceActionRecord>();
+  if (consumed) return consumed;
+  return getAction(env, deviceId, id);
+}
+
+export async function nextAction(env: Env, deviceId: string): Promise<DeviceActionRecord | null> {
+  const now = new Date().toISOString();
+  await env.DB.prepare("UPDATE device_action_requests SET status = 'expired', args_json = NULL, completed_at = ?1 WHERE device_id = ?2 AND status = 'pending' AND expires_at <= ?1")
+    .bind(now, deviceId).run();
+  return env.DB.prepare(
+    "SELECT id, device_id, action, args_json, result_json, status, created_at, expires_at, completed_at, result_consumed_at FROM device_action_requests WHERE device_id = ?1 AND status = 'pending' ORDER BY created_at ASC LIMIT 1",
+  ).bind(deviceId).first<DeviceActionRecord>();
 }
 
 export async function getWebhook(env: Env, deviceId: string): Promise<WebhookRecord | null> {

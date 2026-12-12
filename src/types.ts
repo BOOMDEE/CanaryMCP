@@ -35,3 +35,16 @@ export interface WebhookRecord {
   enabled: number;
   updated_at: string;
 }
+
+export interface DeviceActionRecord {
+  id: string;
+  device_id: string;
+  action: string;
+  args_json: string | null;
+  result_json: string | null;
+  status: "pending" | "completed" | "denied" | "failed" | "expired";
+  created_at: string;
+  expires_at: string;
+  completed_at: string | null;
+  result_consumed_at: string | null;
+}

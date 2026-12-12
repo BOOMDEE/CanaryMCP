@@ -44,7 +44,7 @@ All seven categories are off by default. Enable only what you need, then tap “
 
 ## Connect MCP
 
-Copy the MCP **read-only** token from Android. Configure a Streamable HTTP server at `https://<your-worker-domain>/mcp` with `Authorization: Bearer <read-only-token>`. Never put the token in a URL, source control, or an untrusted service. See [MCP client](/en/guide/mcp-client).
+Copy the MCP token from Android. Configure a Streamable HTTP server at `https://<your-worker-domain>/mcp` with `Authorization: Bearer <MCP-token>`. The token can read paired context and enqueue bounded phone actions, but it cannot bypass each phone confirmation. Never put the token in a URL, source control, or an untrusted service. See [MCP client](/en/guide/mcp-client).
 
 ## Optional webhook
 

@@ -56,7 +56,7 @@ cd Android
 
 ## 连接 MCP 客户端
 
-设备配对后，App 使用 Android Keystore 保存独立的设备写入令牌与 MCP 只读令牌。点“复制 MCP 令牌”，将 Remote MCP 地址设为 `https://<你的 Worker 域名>/mcp`，并在客户端的 HTTP headers 中放入 `Authorization: Bearer <只读令牌>`。不要把令牌放进 URL、仓库或不可信工具。详细示例见 [MCP 客户端指南](/guide/mcp-client)。
+设备配对后，App 使用 Android Keystore 保存独立的设备令牌与 MCP 令牌。点“复制 MCP 令牌”，将 Remote MCP 地址设为 `https://<你的 Worker 域名>/mcp`，并在客户端的 HTTP headers 中放入 `Authorization: Bearer <MCP 令牌>`。MCP 令牌可读上下文和排队有限手机动作，后者仍受 App 独立开关、系统权限及逐次手机确认控制。不要把令牌放进 URL、仓库或不可信工具。详细示例见 [MCP 客户端指南](/guide/mcp-client)。
 
 ## 开启 Webhook（可选）
 
@@ -67,7 +67,7 @@ cd Android
 | 现象 | 检查方式 |
 | --- | --- |
 | 配对提示密钥无效 | Worker 地址是否填根 URL；配对密钥是否与 `.dev.vars` /线上 secret 一致。 |
-| MCP 401 | 确认使用的是 App 复制的只读 MCP 令牌，并配置在 `Authorization: Bearer …` 头。 |
+| MCP 401 | 确认使用的是 App 复制的 MCP 令牌（不是设备上传令牌），并配置在 `Authorization: Bearer …` 头。 |
 | App 无法连本机 Worker | 模拟器使用 `10.0.2.2`，真机需要开发电脑可访问的 HTTPS 地址；Release 不允许 HTTP。 |
 | 新类别没有数据 | 确认 migration `0002_webhooks_and_context_categories.sql` 已应用，然后开启类别并手动同步。 |
 | Webhook 返回不可用 | 检查 `WEBHOOK_ENCRYPTION_KEY` 是否以 Secret 配置、格式是否正确，且设备端设置已保存启用。 |

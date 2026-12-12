@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">CanaryMCP</string>
+    <string name="accessibility_service_label">CanaryMCP remote screen access</string>
+    <string name="accessibility_service_description">The app reads up to 100 accessibility nodes from the active window or performs a screen action only after the owner enables the separate remote-screen toggle and confirms each request on the phone. While enabled, the service polls the paired Worker every 1.5 seconds for requests; polling itself does not read the screen. Password/editable-node text and descendants are skipped, but other screen text may still be sensitive. Read results pass through the Worker to MCP.</string>
+</resources>

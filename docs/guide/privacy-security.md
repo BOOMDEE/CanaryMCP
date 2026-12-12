@@ -4,9 +4,21 @@
 
 ## 数据如何流动
 
-用户在 Android 内逐类开启并手动同步 → Worker 验证、按设备 token 授权 → D1 保存每个设备每类最新一份、最多七天 → REST/MCP 在输出前按当前 schema 再验证快照 → MCP 客户端仅用本设备只读 token 读取。不符合白名单的历史 payload 会被隐藏并按原过期时间清理。关闭类别会发起删除；撤销设备会删除其全部关联记录。删除请求离线失败时无法保证立即完成。
+上下文由用户在 Android 内逐类开启并手动同步 → Worker 验证、按设备 token 授权 → D1 每设备每类仅保存最新一份、最多七天 → REST/MCP 输出前按当前 schema 再验证。MCP token 可读取配对设备上下文并排队有限手机动作；动作须通过 App 开关、系统权限和手机逐次确认。不符合白名单的历史 payload 会隐藏并按原过期时间清理。关闭类别会发起删除；撤销设备会删除关联记录。离线删除无法保证立即完成。
 
 配对时，App 输入的共享 `PAIRING_SECRET` 会发送到配置的 Worker 根 URL；只与自己控制或充分信任的 Worker 配对。生产 Worker 地址使用 HTTPS。
+
+## 远程手机动作
+
+MCP 令牌除读取设备上下文外，还能排队请求有限的屏幕/短信动作；它不能跳过手机确认。MCP 只创建请求，Android 先检查 App 独立开关和系统权限，再在手机上显示动作详情。每次屏幕动作、短信读取和每条短信发送都需单独确认；拒绝、权限撤销或请求过期不会执行。
+
+动作排队需设备联网。远程屏幕开关开启且无障碍服务已由用户在系统设置启用时，服务每 1.5 秒轮询 Worker，但屏幕只在确认后读取/操作。只有短信开关开启时，App 需保持前台才能轮询；后台或离线时请求两分钟后过期。
+
+Worker 的 D1 动作表暂存 JSON 请求参数和结果（包括可能的短信正文与屏幕文字），没有应用层加密：待处理参数在完成/拒绝后清空，未处理请求两分钟到期；结果可被 MCP 原子读取一次，之后请求行被删除。未读取的结果正文由每五分钟 Cron 在完成约十分钟后清除（实际约 10–15 分钟）；状态行 24 小时后清理。设备撤销会级联清除动作队列。
+
+读取短信要求 `READ_SMS` 和默认短信角色，读取最多 20 条；短信发送需 `SEND_SMS`，提交前手机显示完整号码/正文。Android 将 `READ_SMS` 列为 hard-restricted，安装器可能无法授予；默认短信角色还要求系统认可 App 组件。CanaryMCP 不是完整短信/MMS 客户端，角色申请前会披露该限制。Android 默认短信应用规则见[官方 Telephony 文档](https://developer.android.com/reference/android/provider/Telephony)与 [RoleManager](https://developer.android.com/reference/android/app/role/RoleManager)；[Google Play SMS 政策](https://support.google.com/googleplay/android-developer/answer/10208820)只允许符合条件且属于核心功能的用途，并要求申报，因此商店资格尚未确定。
+
+远程屏幕读取是辅助功能服务能力，读取的是无障碍节点树而不是截图；敏感文字过滤不能覆盖所有 App。Android 只会在用户明确启用无障碍服务后绑定；手势声明 `canPerformGestures` 是系统要求，见 [AccessibilityService](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService)。应用未标记为无障碍工具；Google Play 对一般助手/自动化用途的[Accessibility API 政策](https://support.google.com/googleplay/android-developer/answer/10964491)要求显著披露并取得肯定同意，且限制自主规划/执行动作。逐次手机确认是设计边界，不代表商店审核已通过。
 
 ## 默认拒绝与类别范围
 
@@ -20,11 +32,11 @@
 | 网络状态 | 可推断网络可用性及计费情况 | 只上传 transport/validated/metered；不收集 SSID、IP、MAC、DNS 或路径。 |
 | 存储空间 | 暴露设备剩余空间 | 按 64 MiB 粗略取整；不读任何目录/文件。 |
 
-所有类别默认关闭。Android 仅在明确的同步操作中读取所开启类别，不存在常驻后台采集或定时上传。
+所有上下文类别默认关闭。Android 仅在明确的同步操作中读取/上传上下文，不存在常驻后台上下文采集或定时上传；远程屏幕轮询仅在独立开关和系统无障碍服务均开启时进行，轮询本身不读取屏幕。
 
 ## 存储、访问与删除
 
-- 每台设备有随机 ID、设备标签、写入 token hash、只读 token hash；令牌明文仅在配对响应中返回，并在本机 Android Keystore 加密保存。
+- 每台设备有随机 ID、设备标签、设备 token hash、MCP token hash；令牌明文仅在配对响应中返回，并在本机 Android Keystore 加密保存。MCP token 不是只读权限：除上下文外还可排队远程动作，但不能绕过手机确认或修改上下文。
 - D1 `context_latest` 主键为 `(device_id, category)`，新值覆盖旧值；API/MCP 七天后不返回，Cron 每日清理过期快照。
 - Webhook URL/签名密钥使用 `WEBHOOK_ENCRYPTION_KEY` 做 AES-GCM 加密，关联认证数据包含配置版本和 device ID；密文不由 REST/MCP 返回。
 - Webhook audit 仅记录随机 ID、时间、状态码与成功位，不记录正文、URL、secret 或 response body；30 天后每日清理。
@@ -32,7 +44,7 @@
 
 ## MCP 与外发边界
 
-MCP 只查询 token 对应设备；没有任意 SQL、跨设备读取、上下文写入或由 AI 指定 Webhook URL 的工具。Webhook 发送是有副作用操作：App 关闭默认；设备所有者必须手动设置 HTTPS 目的地并显式启用。之后 MCP 工具仍只接受短 `title`/`message`，工具说明要求 AI 仅在用户明确提出发送请求时调用，不添加上下文或凭证。服务器配置 8 秒超时、手动重定向、每设备每分钟 5 次/每小时 20 次的原子限额，且只回传上游 HTTP 状态。
+MCP 可读取配对设备上下文并排队受限手机动作；没有任意 SQL、跨设备读取、上下文写入或由 AI 指定 Webhook URL 的工具。屏幕/短信动作需独立授权及逐次手机确认。Webhook 发送是另一种外发副作用：App 默认关闭；设备所有者必须手动设置 HTTPS 目的地并显式启用。MCP 工具只接受短 `title`/`message`，要求 AI 仅在用户明确提出发送请求时调用，不添加上下文或凭证。服务器配置 8 秒超时、手动重定向、每设备每分钟 5 次/每小时 20 次的原子限额，且只回传上游 HTTP 状态。
 
 自定义 Webhook DNS 名称可能由目的地所有者更改解析。应用层目前没有 DNS pinning；目的地语法检查不能证明接收方身份，也不能替用户审计目的地。当前 Wrangler 配置没有 VPC 私网绑定。Cloudflare [Workers 安全模型](https://developers.cloudflare.com/workers/reference/security-model/)说明普通出站 HTTP 由平台代理限制在公网服务或 Worker 自身源站；访问私网服务需要显式的 [VPC Service 绑定](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/)，CanaryMCP 不支持这类绑定。仍应只配置可信的公网 HTTPS 服务；添加自定义代理或 VPC 绑定前必须另行做 SSRF 威胁评估。端点 URL 常含长期 bearer credential，需视同密码。
 

@@ -1,12 +1,12 @@
 ---
 layout: home
 title: CanaryMCP
-titleTemplate: Android 设备上下文的 Remote MCP
-description: 由设备所有者控制、手动同步的 Android 设备上下文 Remote MCP
+titleTemplate: Android 手机能力的 Remote MCP
+description: 设备上下文手动同步；屏幕与短信动作由设备所有者逐次确认
 hero:
   name: CanaryMCP
   text: 把你的 Android 上下文安全地带到 MCP
-  tagline: 每类数据单独授权，上传由你手动触发，已配对客户端只能读取你的设备。
+  tagline: 上下文手动同步；屏幕与短信能力分开授权，每个远程动作在手机确认。
   actions:
     - theme: brand
       text: 快速开始
@@ -21,14 +21,14 @@ features:
   - title: 手动、分类型同步
     details: 电量、位置、使用情况、无障碍快照、设备、网络和存储默认关闭，由 App 的同步按钮触发。
   - title: Remote MCP 工具
-    details: 读取已配对设备的最新快照与状态；Webhook 发送必须由用户明确要求。
+    details: 读取设备快照、排队屏幕/短信请求；手机逐次确认后才执行。
   - title: 明确的安全边界
-    details: 不做后台采集、位置轨迹、通讯录或短信读取；快照在 Worker/D1 中最多保留七天。
+    details: 无后台上下文采集或定时上传；远程屏幕只轮询、不自动读取，短信与屏幕动作分别授权；快照最多保留七天。
 ---
 
 ## 先了解项目
 
-CanaryMCP 把 **用户手动同步的 Android 设备上下文** 与 **Cloudflare Remote MCP** 连接起来。每个数据类别默认关闭；App 只在用户点按“同步已授权数据”时读取并上传当前快照。配对令牌把读取范围限制在自己的设备。
+CanaryMCP 将 **Android 设备上下文** 与 **Cloudflare Remote MCP** 连接起来。七类上下文默认关闭，用户手动触发同步；屏幕读取/操作与短信读取/发送另设开关，MCP 请求需逐次在手机确认。
 
 ::: warning 候选版本
 当前是可审阅的候选实现，不是已发布版本。生产 Cloudflare 服务、Android 真机端到端、Android Release 签名和分发政策检查尚未完成。
@@ -37,14 +37,14 @@ CanaryMCP 把 **用户手动同步的 Android 设备上下文** 与 **Cloudflare
 ## 这个项目能做什么
 
 - 在 App 中分别开启电量、位置、使用情况、一次性无障碍快照、设备摘要、网络状态和存储空间快照。
-- 在 Cloudflare Worker 上运行 Streamable HTTP MCP 服务；AI 客户端可读取自己配对设备的最新快照与类别状态。
+- 在 Cloudflare Worker 上运行 Streamable HTTP MCP 服务；AI 客户端可读取配对设备快照，并排队受限屏幕/短信动作；手机确认不可绕过。
 - 由设备所有者在 Android App 中设置单个 HTTPS Webhook 目标，并显式启用后，MCP 客户端才可在用户明确要求时向该目标发送短文本。
 - 删除单类或全部云端快照、停用并删除 Webhook、撤销整个设备；快照的可读期限为七天。
 - 通过 VitePress 提供中文和英文指南、本地搜索、API 参考与安全说明。
 
 ## 设计边界
 
-CanaryMCP 不做后台定时同步、位置轨迹、通讯录/短信/通知读取、设备唯一标识采集、任意 SQL 或跨设备查询。Webhook 工具不接受 AI 提供的 URL，也不随消息附带任何设备上下文。无障碍快照是特别敏感且受分发政策限制的实验能力；不要在包含验证码、金融信息或私人对话的屏幕上使用它。
+CanaryMCP 不做后台上下文定时同步、位置轨迹、通讯录/通知读取、设备唯一标识采集、任意 SQL 或跨设备查询。启用远程屏幕能力时无障碍服务每 1.5 秒轮询 Worker，但不自动读取；每次屏幕/短信动作都必须手机确认。短信权限和默认角色可能被系统拒绝，且商店分发资格尚未确定。Webhook 工具不接受 AI 提供的 URL，也不随消息附带任何设备上下文。
 
 ## 快速入口
 

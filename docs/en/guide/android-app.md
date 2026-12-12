@@ -12,6 +12,21 @@ The Android app is a user-controlled collector. Every category starts disabled; 
 | Network state | Active transport, Internet/validated and metered status | Uses `ConnectivityManager` for a snapshot; does not read SSID, IP, MAC, routes, or browsing history. See the [Android network-state guide](https://developer.android.com/develop/connectivity/network-ops/reading-network-state). |
 | Storage | Internal total and available bytes rounded down to 64 MiB, plus a low-space flag | No paths, file names, or file contents. |
 
+## Remote screen and SMS actions
+
+These requests use MCP → Worker/D1 → phone, separate from manual context sync. The phone must be paired and online; each queued request expires after two minutes. MCP can enqueue a request but cannot bypass phone-side confirmation.
+
+| Capability | App consent | Phone prompt and boundary |
+| --- | --- | --- |
+| Remote screen read | Separate toggle plus the Android accessibility service | Every request prompts on the phone. It reads up to 100 accessibility nodes from the active window, not a screenshot. Text from password/editable nodes and their descendants is skipped; other screen text can still be sensitive. The result returns through the paired Worker to MCP. |
+| Remote screen control | Separate from screen read, plus the Android accessibility service | Tap, swipe, Back, Home, and text entry each require a separate confirmation showing the action, coordinates, or exact text. Password fields are rejected; gestures may interrupt an ongoing touch. |
+| SMS read | Separate toggle, default SMS role, and `READ_SMS` | Every read requires confirmation; at most 20 messages are returned, optionally filtered by address. Message bodies may contain verification codes or private data and are returned through the Worker to MCP. |
+| SMS send | Separate toggle and `SEND_SMS` | Before every send, the phone displays the full destination and body and waits for confirmation; denial sends nothing. Carrier charges may apply and long messages may split into multiple billable segments. “Accepted by Android” does not prove delivery. |
+
+When a remote screen toggle and the Android accessibility service are both enabled, the service polls the Worker every 1.5 seconds and only reads/acts after an individual phone prompt. If only SMS is enabled, CanaryMCP must remain in the foreground to poll and display prompts; offline or stopped-app requests expire. MCP can consume a result once. D1 clears result bodies/screen text after about 10 minutes and removes request rows after 24 hours; a pending SMS body remains with its request until expiry cleanup.
+
+Android classifies `READ_SMS` as hard-restricted, so the installer may refuse to grant it; the system may also reject the default SMS role if device or app-component requirements are not met. CanaryMCP is not a full SMS/MMS client and discloses this before the role request. Google Play restricts SMS permissions to critical core functionality and requires declarations; Accessibility API automation is also tightly restricted. This implementation is not thereby confirmed eligible for store distribution. See [Android default SMS app requirements](https://developer.android.com/reference/android/provider/Telephony), [RoleManager](https://developer.android.com/reference/android/app/role/RoleManager), [`READ_SMS`](https://developer.android.com/reference/android/Manifest.permission#READ_SMS), [AccessibilityService](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService), [Google Play SMS policy](https://support.google.com/googleplay/android-developer/answer/10208820), and [Accessibility API policy](https://support.google.com/googleplay/android-developer/answer/10964491).
+
 ## Revocation and deletion
 
 Turning off a category requests deletion of its cloud snapshot. Turning off precise location first requests deletion of the previous precise snapshot; the app uploads an approximate replacement only after a later manual sync. If Android permissions are revoked, the app disables the affected category on resume and requests cloud deletion; an offline deletion may not complete immediately. **Delete all snapshots** removes cloud context and the local pending accessibility snapshot. Revoking the device deletes its context, tokens, webhook configuration, delivery history, and rate-limit records, then clears local Keystore credentials.
@@ -20,7 +35,7 @@ Only one latest snapshot per category is stored. The API/MCP stops returning a s
 
 ## Credentials and build
 
-The paired app keeps separate device-write and MCP-read tokens in Android Keystore. Local webhook URL/signing settings are also encrypted there. In D1, device tokens are stored as SHA-256 hashes and webhook configuration is AES-GCM encrypted by a separate Worker secret.
+The paired app keeps separate device and MCP tokens in Android Keystore. The MCP token reads paired context and can enqueue bounded phone actions, subject to local authorization and confirmation. Local webhook URL/signing settings are also encrypted there. In D1, device/MCP tokens are stored as SHA-256 hashes and webhook configuration is AES-GCM encrypted by a separate Worker secret.
 
 Open `Android/` in Android Studio with JDK 17 and SDK 35; minimum API is 26. Sync reports per-category success, failure, and unavailable data; one category failure does not stop the others:
 

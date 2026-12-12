@@ -1,6 +1,6 @@
 # MCP 客户端
 
-CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint 是 `https://<Worker 域名>/mcp`；请求需要配对设备生成的 **MCP 只读 bearer token**。不要把设备写入令牌错放在 MCP 客户端。
+CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint 是 `https://<Worker 域名>/mcp`；请求需要配对设备生成的 **MCP bearer token**，可读上下文并排队有限手机动作。不要把设备令牌错放在 MCP 客户端。
 
 ## 通用配置
 
@@ -12,7 +12,7 @@ CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint �
     "canarymcp": {
       "url": "https://<your-worker-domain>/mcp",
       "headers": {
-        "Authorization": "Bearer <paste-the-MCP-read-only-token>"
+        "Authorization": "Bearer <paste-the-MCP-token>"
       }
     }
   }
@@ -30,6 +30,13 @@ CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint �
 | `get_webhook_status` | 无 | Webhook 是否配置/启用和更新时间；不会返回 URL 或签名密钥。 |
 | `get_webhook_delivery_history` | 无 | 最近十次投递的随机 ID、时间、成功与 HTTP 状态；不保存/返回消息正文。 |
 | `send_webhook_message` | `title`（最多 120 字符）和 `message`（最多 1600 字符） | 把短文本发给 App 所有者配置的单一 URL；不接受目标参数，不携带设备上下文。 |
+| `request_screen_read` | 无 | 排队请求手机读取当前屏幕；必须在手机逐次确认。 |
+| `request_screen_action` | `action`：screen.tap/swipe/back/home/type；点按/滑动坐标归一化范围 0–10000，滑动时长 100–1500 ms，输入文本最多 500 字符 | 每个动作在手机单独确认；输入文本在确认框原样展示，密码字段不会输入。 |
+| `request_sms_read` | `limit`（1–20），可选 `address` | 排队读取请求；须在手机确认，且手机需单独开启短信读取、默认短信角色与 Android 权限。 |
+| `request_sms_send` | `address` 和 `text` | 每条短信都须在手机显示完整号码/正文并确认；可能产生运营商费用。 |
+| `get_phone_action_result` | `requestId` | 查询排队请求状态；终态结果只能读取一次。 |
+
+这类工具的首次调用只表示“已排队”，不是动作已完成。手机必须在线；等待结果时用返回的 `requestId` 调用 `get_phone_action_result`。请求两分钟未接收会过期；已完成结果正文最多保留约 10 分钟，D1 请求行 24 小时后清理。屏幕读取/操作、短信读取/发送在 App 中独立授权；手机端拒绝、撤权或权限不足时，动作不会执行。
 
 ## 让模型读取上下文
 
@@ -43,4 +50,4 @@ CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint �
 
 ## 权限和撤销
 
-MCP 读取令牌只授权该 token 所属设备的读取和已显式启用的 Webhook 发送；不能写设备快照、查询其他设备或访问任意 SQL。清除本机 Webhook 配置后，后续 MCP send 会被拒绝；撤销配对会撤销读写令牌并清除本设备服务端配置。
+MCP 令牌可读取其配对设备的上下文、排队受限的手机动作请求，并按权限向已配置 Webhook 发送文字；它不能绕过手机逐次确认、读取其他设备、写入设备快照或访问任意 SQL。清除本机 Webhook 配置后，后续 MCP send 会被拒绝；撤销配对会撤销令牌并清除本设备服务端配置。
