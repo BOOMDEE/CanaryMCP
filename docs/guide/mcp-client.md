@@ -1,6 +1,6 @@
 # MCP 客户端
 
-CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint 是 `https://<Worker 域名>/mcp`；请求需要在 Android 中完成独立 GitHub 登录后签发的 **MCP bearer token**，可读上下文并排队有限手机动作。MCP token 有效 30 天。不要把设备写令牌错放在 MCP 客户端。
+CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint 是 `https://<Worker 域名>/mcp`；请求必须使用标准 OAuth 授权流程签发、绑定到确切 `/mcp` resource 的 **OAuth MCP bearer token**；Android 设备写令牌或旧版 legacy MCP token 均不能调用 `/mcp`。OAuth MCP token 有效 30 天，可读上下文并排队有限手机动作。不要把任何 Android `/v1` token 放入 MCP 客户端。
 
 ## 通用配置
 
@@ -29,7 +29,7 @@ CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint �
 
 Worker 提供 OAuth 2.0 Authorization Code + `S256` PKCE：授权服务器元数据为 `/.well-known/oauth-authorization-server`，受保护资源元数据为 `/.well-known/oauth-protected-resource`，动态客户端注册为 `/oauth/register`。在 ChatGPT 自定义连接器中使用 `https://<Worker 域名>/mcp`，允许其按 OAuth 元数据注册并完成授权，不要手工粘贴设备写令牌。
 
-授权页会打开 GitHub Device Flow。用户必须在 GitHub 登录 allowlist 中的账号、完成一次性验证码，并输入自己 Android App 中显示的设备 ID；Worker 会再次校验该设备属于该 GitHub 账号。回调地址、PKCE challenge、state、客户端和设备会全部绑定，授权码只能使用一次且约 60 秒有效。MCP bearer token 存储为哈希、默认有效 30 天。OAuth 重授权不会撤销 legacy token；旧的“重新登录会轮换旧 token”行为仅适用于原生 Android 重新配对/相关原生登录操作。
+授权页会打开 GitHub Device Flow。用户必须完成一次性验证码，并在已配对设备上批准会话；Worker 会校验 OAuth GitHub 身份与设备绑定账号一致。回调地址、PKCE challenge、state、客户端和设备会全部绑定，授权码只能使用一次且约 60 秒有效。MCP bearer token 存储为哈希、默认有效 30 天。`/mcp` 只接受 `oauth_issued=1` 且 resource 精确为当前 `/mcp` 的未过期令牌；legacy/设备写令牌即使有效也会返回 401。Android `/v1` 读写与设备动作接口仍按原有 token 规则工作。
 
 生产切换前必须按顺序应用所有未应用迁移：`0005_standard_oauth.sql`、`0006_oauth_resource_device_approval.sql`、`0007_oauth_token_tracking.sql`、`0008_oauth_abuse_limits.sql`。其中 0006 增加资源指示器和设备审批字段，0007 标记 OAuth 签发的 token（不撤销 legacy token），0008 增加 OAuth 注册/授权/轮询的 D1 原子限流及未完成 session 的 IP 绑定。确认 GitHub OAuth App 启用 Device Flow，并配置 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`、`CANARYMCP_GITHUB_ALLOWED_USER_ID`、`PAIRING_SECRET`。本实现未执行部署；迁移、外部 ChatGPT 互操作和真实设备授权仍需维护者在 staging/生产验证。
 

@@ -131,6 +131,22 @@ describe("device and MCP token scopes", () => {
     expect(statement).not.toContain("invalid.example");
   });
 
+  it("requires OAuth issuance, the production owner, and an exact non-empty resource only for MCP", async () => {
+    let statement = ""; let values: unknown[] = [];
+    const env = { GITHUB_ALLOWED_USER_ID: "1234567", DB: { prepare(sql: string) { statement = sql; return { bind(...bound: unknown[]) { values = bound; return this; }, async first() { return null; } }; } } } as unknown as Env;
+    const request = new Request("https://worker.test/mcp", { headers: { authorization: `Bearer ${"a".repeat(40)}` } });
+    await authenticate(request, env, "oauth-mcp", "https://worker.test/mcp");
+    expect(statement).toContain("t.github_user_id = d.github_user_id AND d.github_user_id = ?3");
+    expect(statement).toContain("t.oauth_issued = 1 AND t.resource = ?4");
+    expect(statement).not.toContain("t.resource IS NULL");
+    expect(statement).not.toContain("d.github_user_id IS NOT NULL");
+    expect(values[2]).toBe("1234567");
+    expect(values[3]).toBe("https://worker.test/mcp");
+    statement = "";
+    expect(await authenticate(request, env, "oauth-mcp")).toBeNull();
+    expect(statement).toBe("");
+  });
+
   it("accepts the bound device write token only, without accepting it as an MCP token", async () => {
     const statements: string[] = [];
     const env = {

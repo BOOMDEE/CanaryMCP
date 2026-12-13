@@ -505,7 +505,7 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
   if (url.pathname === "/mcp") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     if (!mcpOriginAllowed(request, env)) return json({ error: "forbidden_origin" }, 403);
-    const device = await authenticate(request, env, "read", `${url.origin}/mcp`);
+    const device = await authenticate(request, env, "oauth-mcp", `${url.origin}/mcp`);
     if (!device) return json({ error: "unauthorized" }, 401, { "www-authenticate": `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource"` });
     await touchDevice(env, device.id);
     return handleMcp(request, env, device);

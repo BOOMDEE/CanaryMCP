@@ -1,6 +1,6 @@
 # MCP client
 
-CanaryMCP exposes a Streamable HTTP MCP endpoint at `https://<worker-domain>/mcp`. Authenticate with the **MCP token issued after a separate GitHub login in Android**, not the device-write token. MCP tokens last 30 days. It can read context and enqueue bounded phone actions; phone-side consent still controls execution.
+CanaryMCP exposes a Streamable HTTP MCP endpoint at `https://<worker-domain>/mcp`. Authenticate with a **standard OAuth MCP token issued for the exact `/mcp` resource**, not an Android device-write token or legacy MCP token. `/mcp` accepts only unexpired tokens marked `oauth_issued=1`; Android `/v1` token behavior remains unchanged. MCP tokens last 30 days. It can read context and enqueue bounded phone actions; phone-side consent still controls execution.
 
 ```json
 {
@@ -30,7 +30,7 @@ Client configuration formats vary; use the client’s own fields or UI. This is 
 
 ## Standard OAuth and migrations
 
-The ChatGPT OAuth flow uses GitHub Device Flow and binds the redirect URI, PKCE challenge, state, client, and approved device. OAuth re-authorization does **not** revoke a legacy token. The old token-rotation behavior applies only to native Android re-pairing or related native login operations.
+The ChatGPT OAuth flow uses GitHub Device Flow and binds the redirect URI, PKCE challenge, state, client, approved device, and exact `/mcp` resource. `/mcp` rejects legacy, device-write, expired, empty-resource, wrong-resource, and wrong-owner tokens with 401; Android `/v1` behavior remains unchanged. The old token-rotation behavior applies only to native Android re-pairing or related native login operations.
 
 Before production, apply every pending migration in order: `0005_standard_oauth.sql`, `0006_oauth_resource_device_approval.sql`, `0007_oauth_token_tracking.sql`, and `0008_oauth_abuse_limits.sql`. Migration 0008 adds atomic D1 limits for public registration, authorization starts, and polling, plus an IP hash on incomplete OAuth sessions. Deployment, external ChatGPT interoperability, and real-device authorization still require staging/production verification.
 

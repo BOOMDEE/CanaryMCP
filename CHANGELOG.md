@@ -11,6 +11,7 @@
 - 新增 ChatGPT 自定义 MCP 所需的 OAuth 2.0 元数据、动态客户端注册、Authorization Code + S256 PKCE；授权码一次性消费并绑定注册回调、state、challenge、GitHub allowlist 账号及明确设备 ID。OAuth 另发放 30 天、限定 MCP resource 的令牌，不轮换旧版令牌，并要求用户在已配对设备批准会话。
 
 ### 安全与隐私 / Security and privacy
+- `/mcp` 现在只接受未过期、`oauth_issued=1` 且 resource 精确匹配的 GitHub-bound OAuth token；legacy/设备写 token 调用 MCP 一律 401，Android `/v1` 认证行为保持不变。
 
 - 关闭旧 `/v1/pair` 入口；GitHub 登录启动按 IP 哈希计数限流，轮询遵守 GitHub Device Flow 间隔，会话中的 device code 以 AES-GCM 加密保存并一次性消费。
 - GitHub Device Flow 与用户资料请求不跟随上游重定向，兼容 Cloudflare Workers Fetch 运行时。

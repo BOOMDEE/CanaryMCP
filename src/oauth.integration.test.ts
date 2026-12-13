@@ -188,6 +188,9 @@ describe("OAuth against isolated Miniflare D1", () => {
     });
     expect(mcp.status).toBe(200);
     expect(await mcp.text()).toContain("CanaryMCP");
+    const toolCall = await request("/mcp", { method: "POST", headers: { authorization: `Bearer ${token.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "get_device_status", arguments: {} } }) });
+    expect(toolCall.status).toBe(200);
+    expect(await body(toolCall)).toMatchObject({ result: { structuredContent: { device: "Integration phone" } } });
 
     const codeCount = await db.prepare("SELECT COUNT(*) AS count FROM oauth_codes").first<{ count: number }>();
     const oauthToken = await db.prepare("SELECT resource, oauth_issued FROM device_mcp_tokens WHERE token_hash = ?1").bind(await sha256Base64Url(token.access_token)).first<{ resource: string; oauth_issued: number }>();
@@ -195,12 +198,12 @@ describe("OAuth against isolated Miniflare D1", () => {
     expect(oauthToken).toEqual({ resource: RESOURCE, oauth_issued: 1 });
   });
 
-  it("preserves legacy NULL-resource tokens while rejecting a resource-bound token on another resource", async () => {
+  it("rejects legacy and wrong-resource MCP tokens while preserving the legacy read path", async () => {
     const legacy = await request("/mcp", {
       method: "POST", headers: { authorization: `Bearer ${LEGACY_TOKEN}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "legacy", version: "1" } } }),
     });
-    expect(legacy.status).toBe(200);
+    expect(legacy.status).toBe(401);
     const flow = await makeAuthorization();
     await request("/oauth/device-approve", { method: "POST", headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
     await allowNextPoll(flow.sessionId);
@@ -212,9 +215,52 @@ describe("OAuth against isolated Miniflare D1", () => {
     expect(await db.prepare("SELECT oauth_issued FROM device_mcp_tokens WHERE token_hash = ?1").bind(await sha256Base64Url(LEGACY_TOKEN)).first<{ oauth_issued: number }>()).toEqual({ oauth_issued: 0 });
   });
 
-  it("enforces browser Origin allowlist without affecting originless legacy clients", async () => {
+  it("rejects a token and device with the same GitHub ID when neither matches the production owner", async () => {
+    const raw = "p".repeat(40);
+    await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued) VALUES (?1,?2,?3,?4,?5,?6,1)")
+      .bind(await sha256Base64Url(raw), "device-1", GITHUB_ID, new Date().toISOString(), new Date(Date.now() + 60000).toISOString(), RESOURCE).run();
+    const previousOwner = env.GITHUB_ALLOWED_USER_ID;
+    env.GITHUB_ALLOWED_USER_ID = "999999";
+    const response = await request("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${raw}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 12, method: "initialize", params: {} }),
+    });
+    expect(response.status).toBe(401);
+    env.GITHUB_ALLOWED_USER_ID = previousOwner;
+  });
+
+  it("supports device write context sync, legacy context read, action polling, and retired pairing status", async () => {
+    const capturedAt = new Date().toISOString();
+    const sync = await request("/v1/context", {
+      method: "POST",
+      headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ category: "battery", capturedAt, payload: { percent: 80, charging: true, status: "charging", capturedAt } }),
+    });
+    expect(sync.status).toBe(202);
+    expect(await body(sync)).toMatchObject({ ok: true, category: "battery", capturedAt });
+
+    const read = await request("/v1/context", { headers: { authorization: `Bearer ${LEGACY_TOKEN}` } });
+    expect(read.status).toBe(200);
+    expect(await body(read)).toMatchObject({ snapshots: [{ category: "battery", capturedAt, payload: { percent: 80 } }] });
+
+    const actionId = "e42bf71b-6a71-46da-9ea9-2107e955b84b";
+    await db.prepare("INSERT INTO device_action_requests (id, device_id, action, args_json, status, created_at, expires_at) VALUES (?1,?2,?3,?4,'pending',?5,?6)")
+      .bind(actionId, "device-1", "screen.read", "{}", new Date().toISOString(), new Date(Date.now() + 60000).toISOString()).run();
+    const next = await request("/v1/device/actions/next", { headers: { authorization: `Bearer ${WRITE_TOKEN}` } });
+    expect(next.status).toBe(200);
+    expect(await body(next)).toMatchObject({ request: { requestId: actionId, action: "screen.read", status: "pending", args: {} } });
+
+    const pair = await request("/v1/pair", { method: "POST" });
+    expect(pair.status).toBe(410);
+    expect(await body(pair)).toEqual({ error: "github_login_required", loginEndpoint: "/v1/auth/github/device" });
+  });
+
+  it("enforces browser Origin allowlist independently of OAuth authentication", async () => {
     const init = JSON.stringify({ jsonrpc: "2.0", id: 4, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "origin-test", version: "1" } } });
-    const headers = { authorization: `Bearer ${LEGACY_TOKEN}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const originToken = "z".repeat(40);
+    await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued) VALUES (?1,?2,?3,?4,?5,?6,1)").bind(await sha256Base64Url(originToken), "device-1", GITHUB_ID, new Date().toISOString(), new Date(Date.now() + 60000).toISOString(), RESOURCE).run();
+    const headers = { authorization: `Bearer ${originToken}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
     const denied = await request("/mcp", { method: "POST", headers: { ...headers, origin: "https://evil.example" }, body: init });
     expect(denied.status).toBe(403);
     expect(await body(denied)).toEqual({ error: "forbidden_origin" });
@@ -224,10 +270,35 @@ describe("OAuth against isolated Miniflare D1", () => {
     expect(chatgpt.status).toBe(200);
     const originless = await request("/mcp", { method: "POST", headers, body: init });
     expect(originless.status).toBe(200);
+    const legacy = await request("/mcp", { method: "POST", headers: { ...headers, authorization: `Bearer ${LEGACY_TOKEN}`, origin: "https://chatgpt.com" }, body: init });
+    expect(legacy.status).toBe(401);
     env.MCP_ALLOWED_ORIGINS = "https://trusted.example";
     const configured = await request("/mcp", { method: "POST", headers: { ...headers, origin: "https://trusted.example" }, body: init });
     expect(configured.status).toBe(200);
     env.MCP_ALLOWED_ORIGINS = undefined;
+  });
+
+  it("rejects missing, forged, write, expired, empty-resource, wrong-resource, and wrong-owner tokens without side effects", async () => {
+    const call = JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "request_screen_read", arguments: {} } });
+    const before = await db.prepare("SELECT COUNT(*) AS count FROM device_action_requests").first<{ count: number }>();
+    for (const token of [undefined, "f".repeat(40), WRITE_TOKEN, LEGACY_TOKEN]) {
+      const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+      if (token) headers.authorization = `Bearer ${token}`;
+      expect((await request("/mcp", { method: "POST", headers, body: call })).status).toBe(401);
+    }
+    const cases = [
+      ["e", new Date(Date.now() - 1000).toISOString(), RESOURCE, GITHUB_ID],
+      ["r", new Date(Date.now() + 60000).toISOString(), `${BASE}/other`, GITHUB_ID],
+      ["n", new Date(Date.now() + 60000).toISOString(), null, GITHUB_ID],
+      ["o", new Date(Date.now() + 60000).toISOString(), RESOURCE, "999999"],
+    ] as const;
+    for (const [prefix, expires, resource, owner] of cases) {
+      const raw = prefix.repeat(40);
+      await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued) VALUES (?1,?2,?3,?4,?5,?6,1)").bind(await sha256Base64Url(raw), "device-1", owner, new Date().toISOString(), expires, resource).run();
+      expect((await request("/mcp", { method: "POST", headers: { authorization: `Bearer ${raw}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: call })).status).toBe(401);
+    }
+    const after = await db.prepare("SELECT COUNT(*) AS count FROM device_action_requests").first<{ count: number }>();
+    expect(after).toEqual(before);
   });
 
   it("returns a terminal error for an expired OAuth poll session", async () => {
