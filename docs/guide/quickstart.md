@@ -56,7 +56,7 @@ cd Android
 
 ## 连接 MCP 客户端
 
-MCP token 由单独 GitHub 登录签发，有效期 30 天；每次重新登录会轮换旧 token。登录后点“复制 MCP 令牌”，将 Remote MCP 地址设为 `https://<你的 Worker 域名>/mcp`，并在客户端 HTTP headers 中放入 `Authorization: Bearer <MCP 令牌>`。MCP 可读上下文并排队有限手机动作，后者仍受 App 独立开关、系统权限及逐次手机确认控制。不要把令牌放进 URL、仓库或不可信工具。详细示例见 [MCP 客户端指南](/guide/mcp-client)。
+MCP token 由单独 GitHub 登录签发，有效期 30 天；每次重新登录会轮换旧 token。登录后点“复制 MCP 令牌”，将 Remote MCP 地址设为 `https://<你的 Worker 域名>/mcp`，并在客户端 HTTP headers 中放入 `Authorization: Bearer <MCP 令牌>`。MCP 可读上下文并排队有限手机动作；执行受 App 独立开关、系统权限与手机本机审批模式控制，默认逐次审批。自动允许只能在手机本机开启，不能由 MCP 更改，也不能绕过系统选择器或相机界面。不要把令牌放进 URL、仓库或不可信工具。详细示例见 [MCP 客户端指南](/guide/mcp-client)。
 
 ## 开启 Webhook（可选）
 

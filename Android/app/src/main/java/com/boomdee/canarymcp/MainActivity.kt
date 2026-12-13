@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,7 +15,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.provider.Telephony
+import android.provider.OpenableColumns
+import android.util.Base64
 import android.widget.Toast
+import java.io.ByteArrayOutputStream
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -28,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +43,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -74,9 +80,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.time.Instant
 
@@ -135,6 +145,10 @@ private fun CanaryHome() {
     var showSmsRoleDisclosure by remember { mutableStateOf(false) }
     var pendingPhoneAction by remember { mutableStateOf<PendingPhoneAction?>(null) }
     var phoneActionDecision by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    var pendingReadPicker by remember { mutableStateOf<CompletableDeferred<Uri?>?>(null) }
+    var pendingWritePicker by remember { mutableStateOf<CompletableDeferred<Uri?>?>(null) }
+    var pendingCameraResult by remember { mutableStateOf<CompletableDeferred<Bitmap?>?>(null) }
+    var phoneActionJob by remember { mutableStateOf<Job?>(null) }
     var webhookUrl by remember { mutableStateOf(tokenStore.readWebhookUrl().orEmpty()) }
     var webhookSigningSecret by remember { mutableStateOf(tokenStore.readWebhookSigningSecret().orEmpty()) }
     var webhookConfigured by remember { mutableStateOf(settings.getBoolean("webhook_configured", false)) }
@@ -156,6 +170,13 @@ private fun CanaryHome() {
     var remoteScreenControlEnabled by rememberSaveable { mutableStateOf(settings.getBoolean("remote_screen_control", false)) }
     var smsReadEnabled by rememberSaveable { mutableStateOf(settings.getBoolean("sms_read_enabled", false)) }
     var smsSendEnabled by rememberSaveable { mutableStateOf(settings.getBoolean("sms_send_enabled", false)) }
+    var remoteFileReadEnabled by rememberSaveable { mutableStateOf(settings.getBoolean("remote_file_read", false)) }
+    var remoteFileWriteEnabled by rememberSaveable { mutableStateOf(settings.getBoolean("remote_file_write", false)) }
+    var remoteCameraEnabled by rememberSaveable { mutableStateOf(settings.getBoolean("remote_camera_capture", false)) }
+    var remoteCodeEnabled by rememberSaveable { mutableStateOf(settings.getBoolean("remote_code_run", false)) }
+    var approvalMode by rememberSaveable {
+        mutableStateOf(settings.getString(RemoteActionCoordinator.APPROVAL_MODE_KEY, RemoteActionCoordinator.APPROVAL_ALWAYS) ?: RemoteActionCoordinator.APPROVAL_ALWAYS)
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -251,6 +272,74 @@ private fun CanaryHome() {
         settings.edit().putBoolean("precise_location", fineGranted).apply()
         if (!fineGranted) scope.launch { snackbars.showSnackbar("精确位置未授予，仍可继续使用大致位置。") }
         refreshCounter += 1
+    }
+
+    val readFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        pendingReadPicker?.complete(uri)
+        pendingReadPicker = null
+    }
+    val writeFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        pendingWritePicker?.complete(uri)
+        pendingWritePicker = null
+    }
+    val cameraPreviewLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        pendingCameraResult?.complete(bitmap)
+        pendingCameraResult = null
+    }
+
+    suspend fun chooseReadFile(): Uri? {
+        val result = CompletableDeferred<Uri?>()
+        pendingReadPicker = result
+        try {
+            readFileLauncher.launch(arrayOf("text/*", "application/json", "application/xml"))
+            return result.await()
+        } finally {
+            if (pendingReadPicker === result) pendingReadPicker = null
+        }
+    }
+
+    suspend fun chooseWriteFile(fileName: String): Uri? {
+        val result = CompletableDeferred<Uri?>()
+        pendingWritePicker = result
+        try {
+            writeFileLauncher.launch(fileName)
+            return result.await()
+        } finally {
+            if (pendingWritePicker === result) pendingWritePicker = null
+        }
+    }
+
+    suspend fun takeCameraPreview(): Bitmap? {
+        val result = CompletableDeferred<Bitmap?>()
+        pendingCameraResult = result
+        try {
+            cameraPreviewLauncher.launch(null)
+            return result.await()
+        } finally {
+            if (pendingCameraResult === result) pendingCameraResult = null
+        }
+    }
+
+    suspend fun executeInteractivePhoneAction(request: PendingPhoneAction): org.json.JSONObject? {
+        return when (request.action) {
+            "file.read" -> {
+                val uri = chooseReadFile()
+                if (uri == null) null else withContext(Dispatchers.IO) { readPickedTextDocument(context, uri) }
+            }
+            "file.write" -> {
+                val fileName = request.args.optString("fileName")
+                val uri = chooseWriteFile(fileName)
+                if (uri == null) null else withContext(Dispatchers.IO) {
+                    writePickedTextDocument(context, uri, request.args.optString("content"))
+                }
+            }
+            "camera.capture" -> {
+                val bitmap = takeCameraPreview()
+                if (bitmap == null) null else encodeCameraPreview(bitmap)
+            }
+            "code.run" -> withContext(Dispatchers.Default) { SafeCodeExecutor.run(request.args.optString("code")) }
+            else -> null
+        }
     }
 
     fun requestSmsRole() {
@@ -484,36 +573,60 @@ private fun CanaryHome() {
     }
 
     LaunchedEffect(lifecycleOwner, paired, workerUrl) {
-        if (!paired) return@LaunchedEffect
+        if (!paired) {
+            phoneActionJob?.cancel()
+            phoneActionJob = null
+            return@LaunchedEffect
+        }
         val token = tokenStore.readDeviceToken() ?: return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) {
+        while (isActive) {
+            val isForeground = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            if (isForeground && phoneActionJob?.isActive != true) {
                 val remoteScreenEnabled = settings.getBoolean("remote_screen_read", false) || settings.getBoolean("remote_screen_control", false)
                 val serviceOwnsPolling = remoteScreenEnabled && DeviceCollectors.isAccessibilityEnabled(context)
                 val smsEnabled = settings.getBoolean("sms_read_enabled", false) || settings.getBoolean("sms_send_enabled", false)
-                if (!serviceOwnsPolling && smsEnabled) {
-                    try {
-                        RemoteActionCoordinator.processOne(context, CloudApi(workerUrl, token), null) { request ->
-                            val decision = CompletableDeferred<Boolean>()
-                            pendingPhoneAction = request
-                            phoneActionDecision = decision
-                            try {
-                                decision.await()
-                            } finally {
-                                if (pendingPhoneAction?.requestId == request.requestId) {
-                                    pendingPhoneAction = null
-                                    phoneActionDecision = null
+                val interactiveEnabled = settings.getBoolean("remote_file_read", false) ||
+                    settings.getBoolean("remote_file_write", false) || settings.getBoolean("remote_camera_capture", false) ||
+                    settings.getBoolean("remote_code_run", false)
+                if (serviceOwnsPolling || smsEnabled || interactiveEnabled) {
+                    var launchedAction: Job? = null
+                    launchedAction = scope.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            RemoteActionCoordinator.processOne(
+                                context = context,
+                                api = CloudApi(workerUrl, token),
+                                service = null,
+                                allowedActions = if (serviceOwnsPolling) RemoteActionCoordinator.INTERACTIVE_ACTIONS else RemoteActionCoordinator.ALL_ACTIONS,
+                                executeInteractive = { request ->
+                                    if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) null
+                                    else executeInteractivePhoneAction(request)
+                                },
+                            ) { request ->
+                                val decision = CompletableDeferred<Boolean>()
+                                pendingPhoneAction = request
+                                phoneActionDecision = decision
+                                try {
+                                    decision.await()
+                                } finally {
+                                    if (pendingPhoneAction?.requestId == request.requestId) {
+                                        pendingPhoneAction = null
+                                        phoneActionDecision = null
+                                    }
                                 }
                             }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // Keep phone action data out of logs and UI error text.
+                        } finally {
+                            if (phoneActionJob === launchedAction) phoneActionJob = null
                         }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // Keep phone action data out of logs and UI error text.
                     }
+                    phoneActionJob = launchedAction
+                    launchedAction?.start()
                 }
-                delay(1_500L)
             }
+            delay(1_500L)
         }
     }
 
@@ -795,7 +908,7 @@ private fun CanaryHome() {
 
             ConsentCard(
                 title = "远程屏幕读取",
-                description = "独立授权 MCP 请求读取当前活动窗口的有限无障碍节点摘要。每次请求都会在手机显示用途并等你确认；结果会经过配对 Worker 返回给 MCP。需要先在系统设置启用 CanaryMCP 无障碍服务。",
+                description = "独立授权 MCP 请求读取当前活动窗口的有限无障碍节点摘要。审批行为由上方本机模式决定：“始终审批”逐次确认，“自动允许”跳过 App 确认；结果经配对 Worker 返回 MCP。需要启用无障碍服务。",
                 checked = remoteScreenReadEnabled,
                 onCheckedChange = { enabled ->
                     if (!enabled) {
@@ -815,7 +928,7 @@ private fun CanaryHome() {
             )
             ConsentCard(
                 title = "远程屏幕操作",
-                description = "独立授权 MCP 请求点按、滑动、返回、回到桌面或输入文字；每个动作在手机逐次显示具体动作并确认后才执行。输入文字不会用于密码字段。",
+                description = "独立授权 MCP 请求点按、滑动、返回、回到桌面或输入文字；审批行为由本机模式决定，“自动允许”会跳过逐次确认。输入文字不会用于密码字段。",
                 checked = remoteScreenControlEnabled,
                 onCheckedChange = { enabled ->
                     if (!enabled) {
@@ -835,7 +948,7 @@ private fun CanaryHome() {
             )
             ConsentCard(
                 title = "短信读取",
-                description = "独立授权 MCP 请求读取最近最多 20 条短信，可按号码筛选；每次读取前在手机确认。需要默认短信应用角色及 READ_SMS。验证码和私人消息会返回到配对 Worker/MCP。",
+                description = "独立授权 MCP 请求读取最近最多 20 条短信，可按号码筛选；审批行为由本机模式决定，“自动允许”会跳过逐次确认。需要默认短信角色及 READ_SMS；内容会返回配对 Worker/MCP。",
                 checked = smsReadEnabled,
                 onCheckedChange = { enabled ->
                     if (!enabled) {
@@ -860,7 +973,7 @@ private fun CanaryHome() {
             )
             ConsentCard(
                 title = "短信发送",
-                description = "独立授权 MCP 请求发送短信。每一条都会先在手机展示完整收件号码和正文，由你确认后才交给 Android 发送；运营商可能收费，长短信可能拆分计费。",
+                description = "独立授权 MCP 请求发送短信；“始终审批”会显示完整号码和正文等待确认，“自动允许”会跳过 App 确认。Android 发送权限仍须单独开启；运营商可能收费。",
                 checked = smsSendEnabled,
                 onCheckedChange = { enabled ->
                     if (!enabled) {
@@ -876,6 +989,88 @@ private fun CanaryHome() {
                 },
                 secondary = {
                     Text("只有 Android 接受发送请求才会回报“已交给系统”；本功能不验证对方是否收到。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                },
+            )
+
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("远程动作审批方式", style = MaterialTheme.typography.titleMedium)
+                    Text("此设置只保存在手机本地，Worker/MCP 无权修改。新动作权限开关仍须单独开启。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            approvalMode = RemoteActionCoordinator.APPROVAL_ALWAYS
+                            settings.edit().putString(RemoteActionCoordinator.APPROVAL_MODE_KEY, approvalMode).apply()
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = approvalMode == RemoteActionCoordinator.APPROVAL_ALWAYS,
+                            onClick = {
+                                approvalMode = RemoteActionCoordinator.APPROVAL_ALWAYS
+                                settings.edit().putString(RemoteActionCoordinator.APPROVAL_MODE_KEY, approvalMode).apply()
+                            },
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text("始终审批", style = MaterialTheme.typography.titleSmall)
+                            Text("每个远程动作都先在手机显示详情并等待确认；默认选项。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            approvalMode = RemoteActionCoordinator.APPROVAL_AUTO_ALLOW
+                            settings.edit().putString(RemoteActionCoordinator.APPROVAL_MODE_KEY, approvalMode).apply()
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = approvalMode == RemoteActionCoordinator.APPROVAL_AUTO_ALLOW,
+                            onClick = {
+                                approvalMode = RemoteActionCoordinator.APPROVAL_AUTO_ALLOW
+                                settings.edit().putString(RemoteActionCoordinator.APPROVAL_MODE_KEY, approvalMode).apply()
+                            },
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text("自动允许（包括高风险操作）", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+                            Text("跳过 App 内逐次确认，可能自动读取屏幕/短信/所选文件、发送短信、写入所选文件或运行代码。仅在完全信任 MCP 客户端并控制好手机时使用。Android 文件选择器、相机界面、独立开关和系统权限不会被绕过。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+
+            ConsentCard(
+                title = "远程读取文件",
+                description = "默认关闭。每次请求都只允许你在 Android 系统文件选择器中亲自选取一个文本文件；最多读取 12 KiB，结果经配对 Worker 返回 MCP。只在本次请求中使用所选 URI，不申请目录/存储权限，也不保存授权。",
+                checked = remoteFileReadEnabled,
+                onCheckedChange = { enabled ->
+                    remoteFileReadEnabled = enabled
+                    saveConsent("remote_file_read", enabled)
+                },
+            )
+            ConsentCard(
+                title = "远程写入文件",
+                description = "默认关闭。Android“另存为”选择器仍要求你选择保存位置；请求只能提供文件名与最多 4,000 UTF-8 字节文本，不能指定设备路径。取消选择则不写入。",
+                checked = remoteFileWriteEnabled,
+                onCheckedChange = { enabled ->
+                    remoteFileWriteEnabled = enabled
+                    saveConsent("remote_file_write", enabled)
+                },
+            )
+            ConsentCard(
+                title = "远程拍照预览",
+                description = "默认关闭。请求会打开 Android 系统相机界面；你在相机界面拍摄后，只把最多 20 KiB 的压缩缩略图返回 MCP，不在 App 中保存原图。系统相机交互仍须完成。",
+                checked = remoteCameraEnabled,
+                onCheckedChange = { enabled ->
+                    remoteCameraEnabled = enabled
+                    saveConsent("remote_camera_capture", enabled)
+                },
+            )
+            ConsentCard(
+                title = "本机 JavaScript 沙箱",
+                description = "默认关闭。只执行 MCP 请求中直接提供的最多 4,000 UTF-8 字节 JavaScript；不读取或执行手机文件。Rhino 不暴露 Java/Android、文件、网络或原生桥接，并限制指令数、运行时间和输出，但没有独立硬内存配额；只运行可信请求。",
+                checked = remoteCodeEnabled,
+                onCheckedChange = { enabled ->
+                    remoteCodeEnabled = enabled
+                    saveConsent("remote_code_run", enabled)
                 },
             )
 
@@ -1070,12 +1265,14 @@ private fun CanaryHome() {
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("七类设备上下文分别开关，默认关闭；不启用后台位置、通知、通讯录，也不读取 IMEI/Android ID 等系统标识。上下文只在你手动同步时上传。")
-                    Text("位置、使用情况与无障碍能力只在你分别授权后使用。远程屏幕读取与屏幕操作分开开关；每次请求均须在手机确认。无障碍快照仍须你主动武装一次；密码/可编辑节点及其子节点文字会跳过。")
-                    Text("启用远程屏幕能力且系统无障碍服务已开启时，服务每 1.5 秒轮询 Worker；只有你逐次确认后才读取/操作屏幕。仅启用短信时，App 需保持前台轮询；离线/后台请求会过期。")
-                    Text("短信读取和发送分别开关；每次读取/发送均须在手机确认，短信正文会经配对 Worker 返回给 MCP。读取需要默认短信角色和 READ_SMS（系统可能拒绝；CanaryMCP 不是完整短信/MMS 客户端）；发送可能产生运营商费用。")
+                    Text("位置、使用情况与无障碍能力只在你分别授权后使用。远程屏幕读取与屏幕操作分开开关；逐次确认行为由本机审批模式决定。无障碍快照仍须你主动武装一次；密码/可编辑节点及其子节点文字会跳过。")
+                    Text("文件读取、文件写入、相机缩略图和 JavaScript 沙箱各有独立的默认关闭开关。文件只通过 Android 系统选择器逐次选取单个文本文件/保存位置，不申请全盘权限或保存 URI；读取最多 12 KiB，写入最多 4,000 UTF-8 字节。相机由系统相机界面操作，只返回最多 20 KiB 的压缩缩略图。代码仅运行 MCP 请求中直接提供的最多 4,000 UTF-8 字节脚本，不读取或执行手机文件，且沙箱无 Java/Android、文件或网络桥接并限制指令数、时间和输出；Rhino 没有独立硬内存配额，只运行可信请求。")
+                    Text("审批方式默认是“始终审批”。切换为“自动允许（包括高风险操作）”会跳过 App 内逐次确认，可能在已开启的能力范围内自动读取屏幕/短信/所选文件、发送短信、写入所选文件或运行代码；文件读取/写入仍要你在系统选择器选文件或目标，相机仍需你在系统界面拍摄，系统权限和独立开关也不会被绕过。该设置仅存在本机，MCP 无法更改。")
+                    Text("启用远程屏幕能力且系统无障碍服务已开启时，服务每 1.5 秒轮询 Worker；“始终审批”下逐次显示确认，“自动允许”下会在已授权范围直接执行。文件、相机和代码动作只由前台 App 接收；离线或 App 未运行时请求会过期。")
+                    Text("短信读取和发送分别开关；“始终审批”下逐次确认，“自动允许”下无需 App 确认。短信正文会经配对 Worker 返回给 MCP。读取需要默认短信角色和 READ_SMS（系统可能拒绝；CanaryMCP 不是完整短信/MMS 客户端）；发送可能产生运营商费用。")
                     Text("设备摘要不含系统唯一标识；网络摘要不含 SSID/IP/MAC；存储空间按 64 MiB 粗略取整。上传仅由“同步已授权数据”触发；D1 每类只保留最新快照并在七天后清理。")
                     Text("Webhook 默认关闭。启用后，AI 只能向你明确配置的 HTTPS 目标发送短文本，不能选择目标或读取配置密钥，也不会自动附带设备上下文；你可停用并删除目标与投递历史。")
-                    Text("Android 配对和 MCP 访问分别要求 GitHub 登录；Worker 只允许配置的 GitHub 数值账号 ID，并且不会把 GitHub access token 发给 App 或 MCP。设备令牌与 30 天 MCP 令牌分开保存，均由 Android Keystore 加密；MCP 令牌只能访问已绑定设备并排队有限动作，不能绕过逐次手机确认。撤销设备会清空本机授权开关并请求删除云端设备数据。")
+                    Text("Android 配对和 MCP 访问分别要求 GitHub 登录；Worker 只允许配置的 GitHub 数值账号 ID，并且不会把 GitHub access token 发给 App 或 MCP。设备令牌与 30 天 MCP 令牌分开保存，均由 Android Keystore 加密；MCP 只能排队有限动作，实际执行始终受本机开关、系统选择器/权限和审批模式约束。撤销设备会清空本机授权开关并请求删除云端设备数据。")
                     Text("无障碍服务使用涉及敏感屏幕内容和手势；短信权限与默认短信角色也受系统/应用商店政策限制。CanaryMCP 不是完整短信/MMS 客户端，公开分发资格尚未确定。")
                 }
             },
@@ -1144,6 +1341,11 @@ private fun CanaryHome() {
                             remoteScreenControlEnabled = false
                             smsReadEnabled = false
                             smsSendEnabled = false
+                            remoteFileReadEnabled = false
+                            remoteFileWriteEnabled = false
+                            remoteCameraEnabled = false
+                            remoteCodeEnabled = false
+                            approvalMode = RemoteActionCoordinator.APPROVAL_ALWAYS
                             settings.edit()
                                 .remove("device_id")
                                 .remove("github_login")
@@ -1161,6 +1363,11 @@ private fun CanaryHome() {
                                 .putBoolean("remote_screen_control", false)
                                 .putBoolean("sms_read_enabled", false)
                                 .putBoolean("sms_send_enabled", false)
+                                .putBoolean("remote_file_read", false)
+                                .putBoolean("remote_file_write", false)
+                                .putBoolean("remote_camera_capture", false)
+                                .putBoolean("remote_code_run", false)
+                                .putString(RemoteActionCoordinator.APPROVAL_MODE_KEY, RemoteActionCoordinator.APPROVAL_ALWAYS)
                                 .putBoolean("location_redaction_pending", false)
                                 .putBoolean("webhook_configured", false)
                                 .putBoolean("webhook_enabled", false)
@@ -1217,3 +1424,80 @@ private fun hasFineLocationPermission(context: Context): Boolean =
 private fun sha256Fingerprint(value: String): String = MessageDigest.getInstance("SHA-256")
     .digest(value.toByteArray(Charsets.UTF_8))
     .joinToString("") { byte -> (byte.toInt() and 0xff).toString(16).padStart(2, '0') }
+
+
+private const val MAX_SELECTED_FILE_BYTES = 12 * 1024
+private const val MAX_WRITTEN_FILE_BYTES = 4_000
+private const val MAX_CAMERA_PREVIEW_BYTES = 20 * 1024
+
+private fun readPickedTextDocument(context: Context, uri: Uri): org.json.JSONObject {
+    val resolver = context.contentResolver
+    val mimeType = resolver.getType(uri)?.take(120) ?: "text/plain"
+    require(mimeType.startsWith("text/") || mimeType in setOf("application/json", "application/xml")) {
+        "Only selected text documents can be read."
+    }
+    val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) else null
+    }.orEmpty()
+        .filter { it.code >= 0x20 && it.code != 0x7f }
+        .take(255)
+        .ifBlank { "selected.txt" }
+
+    val buffer = ByteArray(MAX_SELECTED_FILE_BYTES + 1)
+    var length = 0
+    resolver.openInputStream(uri)?.use { input ->
+        while (length < buffer.size) {
+            val count = input.read(buffer, length, buffer.size - length)
+            if (count <= 0) break
+            length += count
+        }
+    } ?: throw IllegalStateException("The selected document could not be opened.")
+    val truncated = length > MAX_SELECTED_FILE_BYTES
+    val content = String(buffer, 0, length.coerceAtMost(MAX_SELECTED_FILE_BYTES), Charsets.UTF_8)
+        .replace("\r\n", "\n")
+        .replace('\r', '\n')
+    require(content.none { it.code in 0..8 || it.code == 11 || it.code == 12 || it.code in 14..31 || it.code == 127 }) {
+        "The selected document is not supported plain text."
+    }
+    return org.json.JSONObject()
+        .put("fileName", displayName)
+        .put("mimeType", mimeType)
+        .put("content", content)
+        .put("truncated", truncated)
+}
+
+private fun writePickedTextDocument(context: Context, uri: Uri, content: String): org.json.JSONObject {
+    val bytes = content.toByteArray(Charsets.UTF_8)
+    require(bytes.size <= MAX_WRITTEN_FILE_BYTES) { "The requested file is larger than 4,000 bytes." }
+    val output = context.contentResolver.openOutputStream(uri, "wt")
+        ?: throw IllegalStateException("The selected destination could not be opened.")
+    output.use {
+        it.write(bytes)
+        it.flush()
+    }
+    return org.json.JSONObject().put("ok", true).put("bytesWritten", bytes.size)
+}
+
+private fun encodeCameraPreview(source: Bitmap): org.json.JSONObject {
+    var scale = minOf(1f, 320f / maxOf(source.width, source.height).coerceAtLeast(1))
+    while (scale >= 0.1f) {
+        val width = (source.width * scale).toInt().coerceAtLeast(1)
+        val height = (source.height * scale).toInt().coerceAtLeast(1)
+        val preview = if (width == source.width && height == source.height) source else Bitmap.createScaledBitmap(source, width, height, true)
+        for (quality in listOf(60, 45, 30)) {
+            val stream = ByteArrayOutputStream()
+            if (!preview.compress(Bitmap.CompressFormat.JPEG, quality, stream)) continue
+            val bytes = stream.toByteArray()
+            if (bytes.size <= MAX_CAMERA_PREVIEW_BYTES) {
+                return org.json.JSONObject()
+                    .put("mimeType", "image/jpeg")
+                    .put("dataBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                    .put("width", width)
+                    .put("height", height)
+            }
+        }
+        if (preview !== source) preview.recycle()
+        scale *= 0.8f
+    }
+    throw IllegalStateException("The camera preview could not be compressed to the allowed size.")
+}

@@ -42,6 +42,7 @@ class AccessibilityCaptureService : AccessibilityService() {
                                 this@AccessibilityCaptureService,
                                 CloudApi(workerUrl, token),
                                 this@AccessibilityCaptureService,
+                                allowedActions = RemoteActionCoordinator.ACCESSIBILITY_ACTIONS,
                             ) { request -> confirmRemoteAction(request) }
                         } catch (cancelled: CancellationException) {
                             throw cancelled

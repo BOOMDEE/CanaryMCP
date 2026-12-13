@@ -4,21 +4,23 @@
 
 ## 数据如何流动
 
-新设备配对需要共享配对密钥和粘贴的 GitHub PAT；Worker 调用 GitHub `/user` 验证后，将数值账号 ID 绑定到该设备，不设全局用户白名单。PAT 不写入 D1，也不会返回给 App/MCP。Android 签发设备 MCP token 时需要为同一账号再次提交 PAT；Remote MCP OAuth 使用独立的 GitHub Device Flow，但 OAuth 账号也必须匹配手机批准设备的 GitHub 数值 ID。上下文由用户在 Android 内逐类开启并手动同步 → Worker 用设备写令牌授权上传 → D1 每设备每类仅保存最新一份、最多七天 → REST/MCP 输出前按当前 schema 再验证。独立 MCP token 可读取该设备上下文并排队有限手机动作；动作仍须通过 App 开关、系统权限和手机逐次确认。关闭类别会发起删除；撤销设备会删除关联记录。离线删除无法保证立即完成。
+新设备配对需要共享配对密钥和粘贴的 GitHub PAT；Worker 调用 GitHub `/user` 验证后，将数值账号 ID 绑定到该设备，不设全局用户白名单。PAT 不写入 D1，也不会返回给 App/MCP。Android 签发设备 MCP token 时需要为同一账号再次提交 PAT；Remote MCP OAuth 使用独立的 GitHub Device Flow，但 OAuth 账号也必须匹配手机批准设备的 GitHub 数值 ID。上下文由用户在 Android 内逐类开启并手动同步 → Worker 用设备写令牌授权上传 → D1 每设备每类仅保存最新一份、最多七天 → REST/MCP 输出前按当前 schema 再验证。独立 MCP token 可读取该设备上下文并排队有限手机动作；执行受 App 独立开关、系统权限和手机本机审批模式控制。默认逐次审批；自动允许只能在手机本机开启，且不能绕过 Android 权限、文件选择器或相机界面。关闭类别会发起删除；撤销设备会删除关联记录。离线删除无法保证立即完成。
 
 配对时，App 输入的共享 `PAIRING_SECRET` 与 PAT 会发送到配置的 Worker 根 URL；PAT 验证即使在 Debug 版本也强制 HTTPS。普通本地调试 API 可使用 Android 模拟器本机 HTTP 地址；生产 Worker 地址始终使用 HTTPS。只与自己控制或充分信任的 Worker 配对。
 
 ## 远程手机动作
 
-MCP 令牌除读取设备上下文外，还能排队请求有限的屏幕/短信动作；它不能跳过手机确认。MCP 只创建请求，Android 先检查 App 独立开关和系统权限，再在手机上显示动作详情。每次屏幕动作、短信读取和每条短信发送都需单独确认；拒绝、权限撤销或请求过期不会执行。
+MCP 令牌可排队有限的屏幕、短信、文件、相机和内联 JavaScript 动作；文件读取仅能访问用户每次通过 Android 系统选择器选定的单个文本文件，不接受任意路径或目录浏览；代码只执行 MCP 请求内联脚本，不能执行手机文件里的代码，也不能远程修改本机策略。Android 先检查 App 独立开关和系统要求，再按手机本机审批模式执行。默认“始终审批”会逐次显示动作详情；“自动允许（包括高风险操作）”跳过已授权动作的 App 内确认，但不绕过 Android 权限、系统文件选择器或相机界面。拒绝、撤权或请求过期不会执行。
 
-动作排队需设备联网。远程屏幕开关开启且无障碍服务已由用户在系统设置启用时，服务每 1.5 秒轮询 Worker，但屏幕只在确认后读取/操作。只有短信开关开启时，App 需保持前台才能轮询；后台或离线时请求两分钟后过期。
+动作排队需设备联网。远程屏幕开关开启且无障碍服务已由用户在系统设置启用时，服务每 1.5 秒轮询屏幕/短信动作；文件、相机和代码动作由前台 App 轮询，若无障碍服务未接管，短信动作也由前台 App 轮询。后台或离线时请求两分钟后过期。
 
-Worker 的 D1 动作表暂存 JSON 请求参数和结果（包括可能的短信正文与屏幕文字），没有应用层加密：待处理参数在完成/拒绝后清空，未处理请求两分钟到期；结果可被 MCP 原子读取一次，之后请求行被删除。未读取的结果正文由每五分钟 Cron 在完成约十分钟后清除（实际约 10–15 分钟）；状态行 24 小时后清理。设备撤销会级联清除动作队列。
+文件读取每次由用户在 Android 系统选择器中选单个文本文件，最多回传 12 KiB；写入最多 4,000 UTF-8 字节，用户仍须选择“另存为”位置。相机只在系统相机界面拍摄，并返回最多 20 KiB 的压缩 JPEG 预览。JavaScript 只运行 MCP 请求内最多 4,000 UTF-8 字节脚本，限制 100,000 条指令、2 秒和 4,000 字节输出，不提供 Java/Android、文件、网络或原生桥接；Rhino 没有独立硬内存配额，只运行可信请求。
 
-读取短信要求 `READ_SMS` 和默认短信角色，读取最多 20 条；短信发送需 `SEND_SMS`，提交前手机显示完整号码/正文。Android 将 `READ_SMS` 列为 hard-restricted，安装器可能无法授予；默认短信角色还要求系统认可 App 组件。CanaryMCP 不是完整短信/MMS 客户端，角色申请前会披露该限制。Android 默认短信应用规则见[官方 Telephony 文档](https://developer.android.com/reference/android/provider/Telephony)与 [RoleManager](https://developer.android.com/reference/android/app/role/RoleManager)；[Google Play SMS 政策](https://support.google.com/googleplay/android-developer/answer/10208820)只允许符合条件且属于核心功能的用途，并要求申报，因此商店资格尚未确定。
+Worker 的 D1 动作表暂存 JSON 请求参数和结果（可能含短信正文/号码、屏幕文字、所选文件内容、待写入文本、相机预览及 JavaScript 代码/输出），没有应用层加密：待处理参数在完成/拒绝后清空，未处理请求两分钟到期；结果可被 MCP 原子读取一次，之后请求行被删除。未读取的结果正文由每五分钟 Cron 在完成满十分钟后清除（实际约 10–15 分钟）；状态行 24 小时后清理。设备撤销会级联清除动作队列。
 
-远程屏幕读取是辅助功能服务能力，读取的是无障碍节点树而不是截图；敏感文字过滤不能覆盖所有 App。Android 只会在用户明确启用无障碍服务后绑定；手势声明 `canPerformGestures` 是系统要求，见 [AccessibilityService](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService)。应用未标记为无障碍工具；Google Play 对一般助手/自动化用途的[Accessibility API 政策](https://support.google.com/googleplay/android-developer/answer/10964491)要求显著披露并取得肯定同意，且限制自主规划/执行动作。逐次手机确认是设计边界，不代表商店审核已通过。
+读取短信要求 `READ_SMS` 和默认短信角色，读取最多 20 条；短信发送需 `SEND_SMS`。默认“始终审批”时，手机会在发送前显示完整号码/正文；自动允许时会跳过 App 内确认，但独立开关和系统权限仍须满足。Android 将 `READ_SMS` 列为 hard-restricted，安装器可能无法授予；默认短信角色还要求系统认可 App 组件。CanaryMCP 不是完整短信/MMS 客户端，角色申请前会披露该限制。Android 默认短信应用规则见[官方 Telephony 文档](https://developer.android.com/reference/android/provider/Telephony)与 [RoleManager](https://developer.android.com/reference/android/app/role/RoleManager)；[Google Play SMS 政策](https://support.google.com/googleplay/android-developer/answer/10208820)只允许符合条件且属于核心功能的用途，并要求申报，因此商店资格尚未确定。
+
+远程屏幕读取是辅助功能服务能力，读取的是无障碍节点树而不是截图；敏感文字过滤不能覆盖所有 App。Android 只会在用户明确启用无障碍服务后绑定；手势声明 `canPerformGestures` 是系统要求，见 [AccessibilityService](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService)。应用未标记为无障碍工具；Google Play 对一般助手/自动化用途的[Accessibility API 政策](https://support.google.com/googleplay/android-developer/answer/10964491)要求显著披露并取得肯定同意，且限制自主规划/执行动作。默认逐次审批与本机可选的自动允许都是产品行为，不代表商店审核已通过。
 
 ## 默认拒绝与类别范围
 
@@ -44,7 +46,7 @@ Worker 的 D1 动作表暂存 JSON 请求参数和结果（包括可能的短信
 
 ## MCP 与外发边界
 
-MCP 可读取配对设备上下文并排队受限手机动作；没有任意 SQL、跨设备读取、上下文写入或由 AI 指定 Webhook URL 的工具。屏幕/短信动作需独立授权及逐次手机确认。Webhook 发送是另一种外发副作用：App 默认关闭；设备所有者必须手动设置 HTTPS 目的地并显式启用。MCP 工具只接受短 `title`/`message`，要求 AI 仅在用户明确提出发送请求时调用，不添加上下文或凭证。服务器配置 8 秒超时、手动重定向、每设备每分钟 5 次/每小时 20 次的原子限额，且只回传上游 HTTP 状态。
+MCP 可读取配对设备上下文并排队受限手机动作；没有任意 SQL、跨设备读取、上下文写入或由 AI 指定 Webhook URL 的工具。手机动作需独立授权，并按本机模式逐次审批或自动允许；自动允许不能绕过系统权限、文件选择器或相机界面。Webhook 发送是另一种外发副作用：App 默认关闭；设备所有者必须手动设置 HTTPS 目的地并显式启用。MCP 工具只接受短 `title`/`message`，要求 AI 仅在用户明确提出发送请求时调用，不添加上下文或凭证。服务器配置 8 秒超时、手动重定向、每设备每分钟 5 次/每小时 20 次的原子限额，且只回传上游 HTTP 状态。
 
 自定义 Webhook DNS 名称可能由目的地所有者更改解析。应用层目前没有 DNS pinning；目的地语法检查不能证明接收方身份，也不能替用户审计目的地。当前 Wrangler 配置没有 VPC 私网绑定。Cloudflare [Workers 安全模型](https://developers.cloudflare.com/workers/reference/security-model/)说明普通出站 HTTP 由平台代理限制在公网服务或 Worker 自身源站；访问私网服务需要显式的 [VPC Service 绑定](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/)，CanaryMCP 不支持这类绑定。仍应只配置可信的公网 HTTPS 服务；添加自定义代理或 VPC 绑定前必须另行做 SSRF 威胁评估。端点 URL 常含长期 bearer credential，需视同密码。
 

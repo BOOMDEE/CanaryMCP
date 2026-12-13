@@ -31,14 +31,22 @@ internal data class PendingPhoneAction(
 
 internal object RemoteActionCoordinator {
     private val mutex = Mutex()
+    const val APPROVAL_MODE_KEY = "remote_approval_mode"
+    const val APPROVAL_ALWAYS = "always"
+    const val APPROVAL_AUTO_ALLOW = "auto_allow"
+    val ACCESSIBILITY_ACTIONS = setOf("screen.read", "screen.tap", "screen.swipe", "screen.back", "screen.home", "screen.type", "sms.read", "sms.send")
+    val INTERACTIVE_ACTIONS = setOf("file.read", "file.write", "camera.capture", "code.run")
+    val ALL_ACTIONS = ACCESSIBILITY_ACTIONS + INTERACTIVE_ACTIONS
 
     suspend fun processOne(
         context: Context,
         api: CloudApi,
         service: AccessibilityCaptureService?,
+        allowedActions: Set<String>? = null,
+        executeInteractive: suspend (PendingPhoneAction) -> JSONObject? = { null },
         confirm: suspend (PendingPhoneAction) -> Boolean,
     ): Boolean = mutex.withLock {
-        val request = api.nextDeviceAction() ?: return@withLock false
+        val request = api.nextDeviceAction(allowedActions) ?: return@withLock false
         if (!isAuthorized(context, request, service)) {
             api.completeDeviceAction(request.requestId, "failed", failureResult(request.action))
             return@withLock true
@@ -46,7 +54,10 @@ internal object RemoteActionCoordinator {
 
         val remainingMs = request.expiresAt.toEpochMilli() - System.currentTimeMillis()
         if (remainingMs <= 0L) return@withLock true
-        val confirmed = withTimeoutOrNull(remainingMs.coerceAtMost(MAX_CONFIRMATION_MILLIS)) { confirm(request) } ?: false
+        val approvalMode = context.getSharedPreferences("canary_settings", Context.MODE_PRIVATE)
+            .getString(APPROVAL_MODE_KEY, APPROVAL_ALWAYS)
+        val confirmed = if (approvalMode == APPROVAL_AUTO_ALLOW) true else
+            withTimeoutOrNull(remainingMs.coerceAtMost(MAX_CONFIRMATION_MILLIS)) { confirm(request) } ?: false
         if (!confirmed) {
             if (!isRequestActive(request)) return@withLock true
             api.completeDeviceAction(request.requestId, "denied")
@@ -58,10 +69,15 @@ internal object RemoteActionCoordinator {
             return@withLock true
         }
         if (!isRequestActive(request)) return@withLock true
-        if (!api.isDeviceActionPending(request.requestId)) return@withLock true
+        if (!api.isDeviceActionPending(request.requestId, allowedActions)) return@withLock true
 
         try {
-            val result = execute(context, request, service)
+            val result = if (request.action in INTERACTIVE_ACTIONS) {
+                executeInteractive(request) ?: run {
+                    api.completeDeviceAction(request.requestId, "denied")
+                    return@withLock true
+                }
+            } else execute(context, request, service)
             api.completeDeviceAction(request.requestId, "completed", result)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -84,6 +100,11 @@ internal object RemoteActionCoordinator {
             "sms.send" -> settings.getBoolean("sms_send_enabled", false) &&
                 hasPermission(context, Manifest.permission.SEND_SMS) &&
                 context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_MESSAGING)
+            "file.read" -> settings.getBoolean("remote_file_read", false)
+            "file.write" -> settings.getBoolean("remote_file_write", false)
+            "camera.capture" -> settings.getBoolean("remote_camera_capture", false) &&
+                context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+            "code.run" -> settings.getBoolean("remote_code_run", false)
             else -> false
         }
     }
@@ -93,7 +114,7 @@ internal object RemoteActionCoordinator {
 
     private const val MAX_CONFIRMATION_MILLIS = 105_000L
 
-    private fun failureResult(action: String): JSONObject = when (action) {
+    private fun failureResult(action: String): JSONObject? = when (action) {
         "sms.send" -> JSONObject().put("status", "failed")
         "sms.read" -> JSONObject().put("messages", JSONArray())
         "screen.read" -> JSONObject()
@@ -101,11 +122,12 @@ internal object RemoteActionCoordinator {
             .put("capturedAt", Instant.now().toString())
             .put("nodes", JSONArray())
             .put("truncated", false)
+        "file.read", "file.write", "camera.capture", "code.run" -> null
         else -> JSONObject().put("ok", false)
     }
 
     private suspend fun execute(context: Context, request: PendingPhoneAction, service: AccessibilityCaptureService?): JSONObject = when (request.action) {
-        "screen.read" -> service?.captureActiveWindow() ?: failureResult(request.action)
+        "screen.read" -> service?.captureActiveWindow() ?: JSONObject()
         "screen.tap" -> JSONObject().put("ok", service?.tapNormalized(request.args.optInt("x"), request.args.optInt("y")) == true)
         "screen.swipe" -> JSONObject().put(
             "ok",
@@ -119,7 +141,7 @@ internal object RemoteActionCoordinator {
         "screen.type" -> JSONObject().put("ok", service?.typeIntoFocusedField(request.args.optString("text")) == true)
         "sms.read" -> JSONObject().put("messages", readSms(context, request.args))
         "sms.send" -> JSONObject().put("status", sendSms(context, request.args))
-        else -> failureResult(request.action)
+        else -> JSONObject().put("ok", false)
     }
 
     private fun readSms(context: Context, args: JSONObject): JSONArray {
@@ -188,6 +210,10 @@ internal fun phoneActionConfirmation(request: PendingPhoneAction): Pair<String, 
     "screen.type" -> "确认输入文字？" to "目标文本（仅输入框焦点有效）：\n\n${request.args.optString("text")}\n\n密码字段会被拒绝。"
     "sms.read" -> "读取短信？" to "将读取最多 ${request.args.optInt("limit")} 条短信${request.args.optString("address").takeIf { it.isNotBlank() }?.let { "（号码筛选：$it）" }.orEmpty()}。短信可能包含验证码、金融或私人信息；内容会发送到配对的 Worker 并返回给 MCP 客户端。"
     "sms.send" -> "发送这条短信？" to "收件号码：\n${request.args.optString("address")}\n\n短信正文：\n${request.args.optString("text")}\n\n确认后立即交给 Android/运营商发送；运营商可能收费，长短信可能拆成多条计费。送达状态不会由本功能验证。"
+    "file.read" -> "选择并读取一个文件？" to "接下来会打开 Android 系统文件选择器。你亲自选择单个文本文件后，最多 12 KiB 内容会发给配对 Worker/MCP；不会浏览目录或保存文件授权。"
+    "file.write" -> "写入所选位置？" to "文件名：${request.args.optString("fileName")}\n\n将写入以下内容：\n${request.args.optString("content")}\n\n接下来会打开 Android 系统“另存为”选择器；你选择位置后才写入该文件。"
+    "camera.capture" -> "打开系统相机？" to "Android 系统相机界面会打开。只有你在系统界面拍摄后才返回压缩缩略图给配对 Worker/MCP；本功能不保存原图。"
+    "code.run" -> "在手机沙箱中运行 JavaScript？" to "代码会在本机受限沙箱执行，最多 4 KiB 输入/输出并限制指令数；不提供 Android/Java、文件、网络或原生桥接。代码：\n\n${request.args.optString("code")}"
     else -> "确认手机操作？" to "此动作未识别，将拒绝执行。"
 }
 

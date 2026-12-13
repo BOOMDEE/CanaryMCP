@@ -1,20 +1,20 @@
 # CanaryMCP
 
-CanaryMCP connects Android to a Cloudflare Remote MCP service. Seven context categories are off by default and sync only when the owner taps “Sync enabled data.” Screen read/control and SMS read/send have separate toggles; MCP requests require confirmation on the phone for every action.
+CanaryMCP connects Android to a Cloudflare Remote MCP service. Seven context categories are off by default and sync only when the owner taps “Sync enabled data.” Screen, SMS, file, camera, and JavaScript actions have separate toggles. Phone actions default to per-action approval; **Auto-allow (including high-risk actions)** can be enabled only on the phone.
 
 > [!WARNING] This is a reviewable implementation candidate, not a published release. Production Cloudflare deployment, Android device end-to-end tests, a signed Android release package, and distribution-policy review have not been completed.
 
 ## What it does
 
 - Individually opt into battery, location, app usage, one-shot accessibility snapshot, device summary, network state, and storage snapshots.
-- Run a Streamable HTTP MCP service on Cloudflare Workers; clients can read paired-device snapshots and enqueue bounded screen/SMS requests, which the phone must confirm before execution.
+- Run a Streamable HTTP MCP service on Cloudflare Workers; clients can read paired-device snapshots and enqueue bounded screen, SMS, file, camera, and code requests, subject to the phone's local approval mode.
 - Let the device owner configure one HTTPS webhook in Android. Once explicitly enabled, an MCP client may send short text only when the user explicitly requests it.
 - Delete a category, all context, a webhook configuration, or the whole device; context expires after seven days.
 - Provide Chinese and English guides, local search, API reference, and security notes via VitePress.
 
 ## Boundaries
 
-No scheduled background context sync, location history, contacts/notifications, device advertising identifiers, arbitrary SQL, cross-device access, or AI-supplied webhook URL. When remote screen access is enabled, the accessibility service polls the Worker every 1.5 seconds but does not read automatically; each screen/SMS action needs phone confirmation. SMS role/permission and store eligibility are uncertain. Webhook messages never include context by default.
+No scheduled background context sync, location history, contacts/notifications, device advertising identifiers, arbitrary SQL, cross-device access, or AI-supplied webhook URL. When remote screen access is enabled, the accessibility service polls the Worker every 1.5 seconds but does not read or act on its own. Phone actions default to per-action approval; the owner may enable **Auto-allow (including high-risk actions)** locally, but it cannot bypass separate app toggles, Android permissions, the system file picker, or camera UI. SMS role/permission and store eligibility are uncertain. Webhook messages never include context by default.
 
 ## Documentation
 

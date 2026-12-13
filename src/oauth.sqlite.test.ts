@@ -16,6 +16,7 @@ async function database() {
     "migrations/0007_oauth_token_tracking.sql",
     "migrations/0008_oauth_abuse_limits.sql",
     "migrations/0009_oauth_codes_github_user.sql",
+    "migrations/0010_extended_device_actions.sql",
   ]) sqlite.exec(await readFile(file, "utf8"));
   return sqlite;
 }

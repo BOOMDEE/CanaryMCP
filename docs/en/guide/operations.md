@@ -2,7 +2,7 @@
 
 ## Repository layout
 
-`src/` contains the Worker API, MCP server, validation, and storage code. `migrations/` has versioned D1 SQL; migration 0002 adds context categories and webhook tables, and migration 0009 binds OAuth authorization codes to a GitHub numeric user ID. `Android/` is the Kotlin/Compose app, and `docs/` is the VitePress bilingual site. `.github/workflows/ci.yml` runs worker checks, Wrangler dry run, docs build, and Android Debug build. `.github/workflows/deploy-worker.yml` is a manually triggered Cloudflare deployment.
+`src/` contains the Worker API, MCP server, validation, and storage code. `migrations/` has versioned D1 SQL; migration 0002 adds context categories and webhook tables, migration 0009 binds OAuth authorization codes to a GitHub numeric user ID, and migration 0010 expands the phone-action allowlist. `Android/` is the Kotlin/Compose app, and `docs/` is the VitePress bilingual site. `.github/workflows/ci.yml` runs worker checks, Wrangler dry run, docs build, and Android Debug build. `.github/workflows/deploy-worker.yml` is a manually triggered Cloudflare deployment.
 
 ## Worker and D1
 

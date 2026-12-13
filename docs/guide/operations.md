@@ -3,7 +3,7 @@
 ## 仓库结构
 
 - `src/`：Cloudflare Worker REST/MCP 服务、D1 数据访问、安全与校验。
-- `migrations/`：D1 schema。`0001_initial.sql` 初始化设备/快照；`0002_webhooks_and_context_categories.sql` 增加类别与 Webhook 配置/审计/限流；`0009_oauth_codes_github_user.sql` 为 OAuth 授权码绑定 GitHub 数值用户 ID。
+- `migrations/`：D1 schema。`0001_initial.sql` 初始化设备/快照；`0002_webhooks_and_context_categories.sql` 增加类别与 Webhook 配置/审计/限流；`0009_oauth_codes_github_user.sql` 为 OAuth 授权码绑定 GitHub 数值用户 ID；`0010_extended_device_actions.sql` 扩展手机动作白名单。
 - `Android/`：Kotlin、Jetpack Compose App。
 - `docs/`：VitePress 中文/英文文档站。
 - `.github/workflows/ci.yml`：Worker 类型检查、单元测试、Wrangler dry-run、文档构建和 Android Debug 构建。

@@ -44,7 +44,7 @@ All seven categories are off by default. Enable only what you need, then tap “
 
 ## Connect MCP
 
-The separately authorized MCP token lasts 30 days; each new login rotates the previous token for that device. Copy it from Android and configure a Streamable HTTP server at `https://<your-worker-domain>/mcp` with `Authorization: Bearer <MCP-token>`. It can read paired context and enqueue bounded phone actions, but cannot bypass phone confirmation. Never put it in a URL, source control, or an untrusted service. See [MCP client](/en/guide/mcp-client).
+The separately authorized MCP token lasts 30 days; each new login rotates the previous token for that device. Copy it from Android and configure a Streamable HTTP server at `https://<your-worker-domain>/mcp` with `Authorization: Bearer <MCP-token>`. It can read paired context and enqueue bounded phone actions, subject to separate app toggles, system permissions, and the phone's local approval mode. The default is per-action approval; auto-allow can only be enabled on the phone, cannot be changed by MCP, and does not bypass the system file picker or camera UI. Never put the token in a URL, source control, or an untrusted service. See [MCP client](/en/guide/mcp-client).
 
 ## Optional webhook
 

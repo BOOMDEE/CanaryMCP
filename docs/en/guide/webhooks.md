@@ -9,7 +9,7 @@ A webhook lets an AI client send short text to **one destination configured by t
 3. Optionally enter a signing secret of at least 32 characters.
 4. Tap **Save and enable webhook**. The Worker encrypts the destination and signing secret in D1; local copies use Android Keystore.
 
-Once enabled, any MCP client holding this device's MCP token may send text. The app does not ask the owner to approve each webhook delivery. This token can also enqueue phone-action requests, but screen/SMS actions require separate app consent and per-action confirmation on the phone. The MCP tool instructions require the AI to call webhook send only when the user explicitly asks. In Android, **Disable and delete webhook configuration** removes the server-side destination, secret, audit history, and rate-limit rows. Revoking the device also deletes them.
+Once enabled, any MCP client holding this device's MCP token may send text. The app does not ask the owner to approve each webhook delivery. This token can also enqueue screen, SMS, file, camera, and code actions; separate app toggles and the phone's local approval mode govern execution, defaulting to per-action approval. The owner can enable auto-allow on the phone, but it does not bypass system permissions, the file picker, or camera UI, and MCP/Worker cannot change the mode. The MCP tool instructions require the AI to call webhook send only when the user explicitly asks. In Android, **Disable and delete webhook configuration** removes the server-side destination, secret, audit history, and rate-limit rows. Revoking the device also deletes them.
 
 ## Destination and network boundaries
 

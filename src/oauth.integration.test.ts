@@ -25,6 +25,7 @@ const migrations = [
   "migrations/0007_oauth_token_tracking.sql",
   "migrations/0008_oauth_abuse_limits.sql",
   "migrations/0009_oauth_codes_github_user.sql",
+  "migrations/0010_extended_device_actions.sql",
 ];
 
 type ProviderState = { tokenCalls: number; deviceCalls: number; accessToken: string; githubUserId: string; redirectModes: string[] };
@@ -126,7 +127,7 @@ beforeAll(async () => {
   for (const file of migrations) {
     const sql = await readFile(file, "utf8");
     (db as unknown as LocalD1).exec(sql);
-    const expectedTable = file.includes("0001") ? "devices" : file.includes("0002") ? "device_webhooks" : file.includes("0003") ? "device_action_requests" : file.includes("0004") ? "github_auth_sessions" : file.includes("0005") ? "oauth_clients" : file.includes("0006") ? "oauth_sessions" : file.includes("0007") ? "device_mcp_tokens" : file.includes("0009") ? "oauth_codes" : "oauth_rate_limits";
+    const expectedTable = file.includes("0001") ? "devices" : file.includes("0002") ? "device_webhooks" : file.includes("0003") || file.includes("0010") ? "device_action_requests" : file.includes("0004") ? "github_auth_sessions" : file.includes("0005") ? "oauth_clients" : file.includes("0006") ? "oauth_sessions" : file.includes("0007") ? "device_mcp_tokens" : file.includes("0009") ? "oauth_codes" : "oauth_rate_limits";
     const table = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1").bind(expectedTable).first<{ name: string }>();
     expect(table?.name).toBeTruthy();
   }
@@ -315,6 +316,39 @@ describe("OAuth against isolated Miniflare D1", () => {
     expect(await body(actions)).toEqual({ request: null });
     const pairing = await request("/v1/pair", { method: "POST" });
     expect(pairing.status).toBe(410);
+  });
+
+  it("queues new phone actions and filters device polling without granting permission", async () => {
+    const queuedResponse = await request("/v1/actions", {
+      method: "POST",
+      headers: { authorization: `Bearer ${LEGACY_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ action: "file.read", args: {} }),
+    });
+    expect(queuedResponse.status).toBe(202);
+    const queued = await body(queuedResponse);
+
+    const filteredOut = await request("/v1/device/actions/next?actions=camera.capture", {
+      headers: { authorization: `Bearer ${WRITE_TOKEN}` },
+    });
+    expect(await body(filteredOut)).toEqual({ request: null });
+
+    const invalidFilter = await request("/v1/device/actions/next?actions=not.allowed", {
+      headers: { authorization: `Bearer ${WRITE_TOKEN}` },
+    });
+    expect(invalidFilter.status).toBe(400);
+
+    const fetched = await request("/v1/device/actions/next?actions=file.read,code.run", {
+      headers: { authorization: `Bearer ${WRITE_TOKEN}` },
+    });
+    expect(await body(fetched)).toMatchObject({ request: { requestId: queued.requestId, action: "file.read", args: {} } });
+
+    const denied = await request(`/v1/device/actions/${queued.requestId}/result`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ status: "denied" }),
+    });
+    expect(denied.status).toBe(200);
+    expect(await body(denied)).toEqual({ ok: true, status: "denied" });
   });
 
   it("enforces browser Origin allowlist independently of OAuth authentication", async () => {

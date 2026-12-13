@@ -1,6 +1,6 @@
 # MCP 客户端
 
-CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint 是 `https://<Worker 域名>/mcp`；请求需要在 Android 中完成独立 GitHub 登录后签发的 **MCP bearer token**，可读上下文并排队有限手机动作。MCP token 有效 30 天。不要把设备写令牌错放在 MCP 客户端。
+CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint 是 `https://<Worker 域名>/mcp`；请求需要在 Android 中完成独立 GitHub 登录后签发的 **MCP bearer token**，可读上下文并排队有限手机动作。MCP token 有效 30 天。手机动作默认逐次审批；本机自动允许只能由设备所有者启用，MCP 无法更改。不要把设备写令牌错放在 MCP 客户端。
 
 ## 通用配置
 
@@ -31,7 +31,7 @@ Worker 提供 OAuth 2.0 Authorization Code + `S256` PKCE：授权服务器元数
 
 授权页会打开 GitHub Device Flow。用户登录自己的 GitHub 账号、完成一次性验证码，并输入 Android App 中显示的已配对设备 ID；Worker 会核对 OAuth 账号与手机 PAT 验证并批准的设备属于同一 GitHub 数值 ID。没有全局用户白名单，因此不同用户可各自授权自己的设备。回调地址、PKCE challenge、state、客户端和设备会全部绑定，授权码只能使用一次且约 60 秒有效。MCP bearer token 存储为哈希、默认有效 30 天。OAuth 重授权不会撤销 legacy token；旧的“重新登录会轮换旧 token”行为仅适用于原生 Android 重新配对/相关原生登录操作。
 
-生产切换前必须按顺序应用所有未应用迁移：`0005_standard_oauth.sql`、`0006_oauth_resource_device_approval.sql`、`0007_oauth_token_tracking.sql`、`0008_oauth_abuse_limits.sql`、`0009_oauth_codes_github_user.sql`。其中 0006 增加资源指示器和设备审批字段，0007 标记 OAuth 签发的 token（不撤销 legacy token），0008 增加 OAuth 注册/授权/轮询的 D1 原子限流及未完成 session 的 IP 绑定，0009 让授权码绑定 GitHub 用户 ID；迁移前已签发但尚未兑换的授权码会失效，用户可重新发起登录。确认 GitHub OAuth App 启用 Device Flow，并配置 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID` 与 `PAIRING_SECRET`；不再配置全局 GitHub 用户白名单。本实现未执行部署；迁移、外部 ChatGPT 互操作和真实设备授权仍需维护者在 staging/生产验证。
+生产切换前必须按顺序应用所有未应用迁移：`0005_standard_oauth.sql`、`0006_oauth_resource_device_approval.sql`、`0007_oauth_token_tracking.sql`、`0008_oauth_abuse_limits.sql`、`0009_oauth_codes_github_user.sql`、`0010_extended_device_actions.sql`。其中 0006 增加资源指示器和设备审批字段，0007 标记 OAuth 签发的 token（不撤销 legacy token），0008 增加 OAuth 注册/授权/轮询的 D1 原子限流及未完成 session 的 IP 绑定，0009 让授权码绑定 GitHub 用户 ID，0010 扩展手机动作白名单；迁移前已签发但尚未兑换的授权码会失效，用户可重新发起登录。确认 GitHub OAuth App 启用 Device Flow，并配置 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID` 与 `PAIRING_SECRET`；不再配置全局 GitHub 用户白名单。本实现未执行部署；迁移、外部 ChatGPT 互操作和真实设备授权仍需维护者在 staging/生产验证。
 
 动态注册的 OAuth 客户端会在注册、授权和兑换授权码时记录最后使用时间。Worker Cron 会回收连续 180 天未使用、且没有未过期授权 session 或 authorization code 的客户端，以防注册表无界增长；正在进行的授权不会被该回收删除。长期闲置后客户端 ID 失效，客户端需要重新注册并重新授权，不能假定原 client ID 永久有效。旧迁移创建的客户端没有 `last_used_at` 时以 `created_at` 作为回收依据，不会与旧数据冲突。
 
@@ -44,13 +44,17 @@ Worker 提供 OAuth 2.0 Authorization Code + `S256` PKCE：授权服务器元数
 | `get_webhook_status` | 无 | Webhook 是否配置/启用和更新时间；不会返回 URL 或签名密钥。 |
 | `get_webhook_delivery_history` | 无 | 最近十次投递的随机 ID、时间、成功与 HTTP 状态；不保存/返回消息正文。 |
 | `send_webhook_message` | `title`（最多 120 字符）和 `message`（最多 1600 字符） | 把短文本发给 App 所有者配置的单一 URL；不接受目标参数，不携带设备上下文。 |
-| `request_screen_read` | 无 | 排队请求手机读取当前屏幕；必须在手机逐次确认。 |
-| `request_screen_action` | `action`：screen.tap/swipe/back/home/type；点按/滑动坐标归一化范围 0–10000，滑动时长 100–1500 ms，输入文本最多 500 字符 | 每个动作在手机单独确认；输入文本在确认框原样展示，密码字段不会输入。 |
-| `request_sms_read` | `limit`（1–20），可选 `address` | 排队读取请求；须在手机确认，且手机需单独开启短信读取、默认短信角色与 Android 权限。 |
-| `request_sms_send` | `address` 和 `text` | 每条短信都须在手机显示完整号码/正文并确认；可能产生运营商费用。 |
+| `request_screen_read` | 无 | 排队读取当前屏幕；默认逐次审批，执行需要屏幕授权和无障碍服务。 |
+| `request_screen_action` | `action`：screen.tap/swipe/back/home/type；点按/滑动坐标归一化范围 0–10000，滑动时长 100–1500 ms，输入文本最多 500 字符 | 受手机本机审批模式控制；默认会显示动作与输入文本，密码字段不会输入。 |
+| `request_sms_read` | `limit`（1–20），可选 `address` | 受本机审批模式控制；须单独开启短信读取，并具备默认短信角色与 Android 权限。 |
+| `request_sms_send` | `address` 和 `text` | 默认审批时显示完整号码/正文；运营商可能收费。自动允许可跳过 App 内确认。 |
+| `request_phone_file_read` | 无 | 每次由用户在 Android 系统选择器中选一个文本文件；最多返回 12 KiB，不接受设备路径。 |
+| `request_phone_file_write` | `fileName`、`content`（最多 4,000 UTF-8 字节） | Android“另存为”仍要求用户选择目标位置；文件提供方决定覆盖行为。 |
+| `request_phone_camera_capture` | 无 | 用户在系统相机界面拍摄；只返回最多 20 KiB 的压缩 JPEG 预览，不保存原图。 |
+| `run_phone_javascript` | `code`（最多 4,000 UTF-8 字节） | Rhino 限制 100,000 条指令、2 秒和 4,000 字节输出；不开放 Java/Android、文件、网络或原生桥接，也没有独立硬内存配额。仅运行可信代码。 |
 | `get_phone_action_result` | `requestId` | 查询排队请求状态；终态结果只能读取一次。 |
 
-这类工具的首次调用只表示“已排队”，不是动作已完成。手机必须在线；等待结果时用返回的 `requestId` 调用 `get_phone_action_result`。请求两分钟未接收会过期；已完成结果正文最多保留约 10 分钟，D1 请求行 24 小时后清理。屏幕读取/操作、短信读取/发送在 App 中独立授权；手机端拒绝、撤权或权限不足时，动作不会执行。
+手机默认使用“始终审批”；设备所有者可在 Android 本机选择“自动允许（包括高风险操作）”，跳过已授权动作的 App 内逐次确认。它不能绕过 App 独立开关、系统权限、文件选择器或相机界面，MCP/Worker 无法修改审批模式。工具首次调用只表示“已排队”，不是动作已完成。手机必须在线；等待结果时用返回的 `requestId` 调用 `get_phone_action_result`。请求两分钟未接收会过期；未读取的结果正文在完成约 10–15 分钟后清除，D1 请求行 24 小时后清理。手机端拒绝、撤权或权限不足时，动作不会执行。
 
 ## 让模型读取上下文
 
@@ -64,4 +68,4 @@ Worker 提供 OAuth 2.0 Authorization Code + `S256` PKCE：授权服务器元数
 
 ## 权限和撤销
 
-MCP 令牌需额外 GitHub 登录签发，最多有效 30 天。OAuth 重授权不会撤销 legacy token；旧 token 轮换仅适用于原生 Android 重新配对/相关原生登录操作。它可读取本设备的上下文、排队受限手机动作，并按权限向已配置 Webhook 发送文字；不能绕过手机逐次确认、读取其他设备、写入设备快照或访问任意 SQL。撤销配对会撤销两类 token 并清除本设备服务端配置。
+MCP 令牌需额外 GitHub 登录签发，最多有效 30 天。OAuth 重授权不会撤销 legacy token；旧 token 轮换仅适用于原生 Android 重新配对/相关原生登录操作。它可读取本设备的上下文、排队受限手机动作，并按权限向已配置 Webhook 发送文字；手机动作受本机审批模式、App 开关和系统权限限制，MCP 不能更改该模式、读取其他设备、写入设备快照或访问任意 SQL。撤销配对会撤销两类 token 并清除本设备服务端配置。

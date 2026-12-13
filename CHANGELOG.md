@@ -11,6 +11,8 @@
 - 保留 Worker GitHub Device Flow 兼容接口；Android 配对及 MCP token 签发改用 PAT，PAT 不写入 D1 或返回给 App/MCP。
 - 将设备写 token 与 MCP token 分离；Android GitHub 登录产生的 MCP token 有效 30 天且每设备只保留一个有效值，重新登录会轮换该旧 token。旧设备须 GitHub 认领并轮换写 token 后才能恢复云端访问。
 - 新增 ChatGPT 自定义 MCP 所需的 OAuth 2.0 元数据、动态客户端注册、Authorization Code + S256 PKCE；授权码一次性消费并绑定注册回调、state、challenge、GitHub 数值账号 ID 与明确设备 ID。OAuth 另发放 30 天、限定 MCP resource 的令牌，不轮换旧版令牌，并要求用户在已配对设备批准会话；OAuth GitHub 账号必须与该设备 owner 相同。
+- 新增受限手机文件读取/写入、系统相机预览和 Rhino JavaScript 执行 MCP 动作；文件每次用系统选择器由用户选取，文件路径不接受为远程参数，读取最多 12 KiB、写入最多 4,000 UTF-8 字节；相机只回传最多 20 KiB 的压缩预览。
+- 新增本机“始终审批”（默认）与“自动允许（包括高风险操作）”模式；自动允许只跳过 App 内逐次确认，不能远程修改，也不能绕过独立权限开关、Android 文件选择器、系统相机交互或权限检查。
 
 ### 安全与隐私 / Security and privacy
 
@@ -19,6 +21,12 @@
 - GitHub Device Flow 与用户资料请求不跟随上游重定向，兼容 Cloudflare Workers Fetch 运行时。
 - D1 增加 GitHub 身份、Device Flow 会话、登录限流和 MCP token 哈希 migration；新增 `0009_oauth_codes_github_user.sql` 将 OAuth 授权码绑定到 GitHub 数值用户 ID，迁移前尚未兑换的授权码需重新发起登录；旧未绑定设备只保留自撤销能力。
 - Remote MCP OAuth 需要 GitHub OAuth App 启用 Device Flow，并设置 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`；Worker 不再要求配置全局 GitHub 用户白名单。
+- D1 migration `0010_extended_device_actions.sql` 扩展设备动作白名单；动作请求/结果仍由 Worker 严格校验并限制在 32 KiB JSON 内。JavaScript 仅使用 Rhino 安全上下文，限制输入、指令数、运行时间和输出；不暴露 Java/Android、文件、网络或原生桥接，但没有独立硬内存配额。
+
+### 候选验证 / Candidate checks
+
+- Worker 测试通过（57 项）、TypeScript 类型检查通过、VitePress 中英文文档构建通过；D1 migration `0001`–`0010` 在临时本地数据库应用成功。
+- Android `assembleDebug` 在设置 `ANDROID_HOME=/home/ubuntu/.android-sdk` 后构建成功；存在 Android API/deprecated API 编译警告。未在真实设备测试文件选择器、相机、短信/屏幕动作、审批切换或 Rhino 运行，也未部署 Worker/D1。
 
 ### 发布准备 / Release preparation
 
@@ -28,7 +36,7 @@
 
 ### 发布前待维护者处理 / Release blockers
 
-- 依照 `PRE-RELEASE-CHECKLIST.md`，尚需配置可用的支持与私密安全报告渠道、正式隐私/数据处理说明，并完成真机撤权/离线流程、生产 Worker/D1/MCP 集成、Webhook 收件端验签、分布式登录滥用的 Cloudflare 边缘防护，以及无障碍分发政策审查。
+- 依照 `PRE-RELEASE-CHECKLIST.md`，尚需配置可用的支持与私密安全报告渠道、正式隐私/数据处理说明，并完成真机撤权/离线流程及新增动作与审批/代码资源占用测试、生产 Worker/D1/MCP 集成、Webhook 收件端验签、分布式登录滥用的 Cloudflare 边缘防护，以及无障碍分发政策审查。
 
 ## [0.2.0] — 2026-11-14
 

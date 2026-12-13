@@ -93,13 +93,18 @@ export async function consumeActionResult(env: Env, deviceId: string, id: string
   return getAction(env, deviceId, id);
 }
 
-export async function nextAction(env: Env, deviceId: string): Promise<DeviceActionRecord | null> {
+export async function nextAction(env: Env, deviceId: string, allowedActions?: readonly string[]): Promise<DeviceActionRecord | null> {
   const now = new Date().toISOString();
   await env.DB.prepare("UPDATE device_action_requests SET status = 'expired', args_json = NULL, completed_at = ?1 WHERE device_id = ?2 AND status = 'pending' AND expires_at <= ?1")
     .bind(now, deviceId).run();
-  return env.DB.prepare(
-    "SELECT id, device_id, action, args_json, result_json, status, created_at, expires_at, completed_at, result_consumed_at FROM device_action_requests WHERE device_id = ?1 AND status = 'pending' ORDER BY created_at ASC LIMIT 1",
-  ).bind(deviceId).first<DeviceActionRecord>();
+  if (allowedActions?.length === 0) return null;
+  const actionClause = allowedActions ? ` AND action IN (${allowedActions.map((_, index) => `?${index + 2}`).join(", ")})` : "";
+  const statement = env.DB.prepare(
+    `SELECT id, device_id, action, args_json, result_json, status, created_at, expires_at, completed_at, result_consumed_at
+     FROM device_action_requests WHERE device_id = ?1 AND status = 'pending'${actionClause}
+     ORDER BY created_at ASC LIMIT 1`,
+  );
+  return statement.bind(deviceId, ...(allowedActions ?? [])).first<DeviceActionRecord>();
 }
 
 export async function getWebhook(env: Env, deviceId: string): Promise<WebhookRecord | null> {

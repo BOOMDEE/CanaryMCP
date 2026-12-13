@@ -19,9 +19,9 @@ Android App 通过粘贴 GitHub PAT 完成验证；新设备配对还须提供 `
 | `GET /v1/webhook` | `mcpToken` | 仅返回 configured/enabled/更新时间。 |
 | `PUT /v1/webhook`、`DELETE /v1/webhook` | `deviceToken` | 配置/启停、删除目的地。 |
 | `DELETE /v1/device` | `deviceToken` | 撤销设备；尚未绑定 GitHub 的旧设备仅可用旧令牌删除自身。 |
-| `POST /v1/actions` | `mcpToken` | 校验并排队一个屏幕/SMS 动作；每台设备同时最多一个待处理请求。 |
+| `POST /v1/actions` | `mcpToken` | 校验并排队一个屏幕、短信、文件、相机或代码动作；每台设备同时最多一个待处理请求。 |
 | `GET /v1/actions/{requestId}` | `mcpToken` | 查询动作状态；终态请求读取时原子删除，结果仅返回一次。 |
-| `GET /v1/device/actions/next` | `deviceToken` | 手机取出最早的未过期请求。 |
+| `GET /v1/device/actions/next` | `deviceToken` | 手机取出最早的未过期请求；可用逗号分隔的 `actions` query 参数缩小动作类型范围，不授予权限。 |
 | `POST /v1/device/actions/{requestId}/result` | `deviceToken` | 手机提交 completed/denied/failed 结果；只接受动作专属 schema。 |
 | `POST /mcp` | `mcpToken` | MCP 工具读取快照、排队受限手机动作，或向已配置 Webhook 发送文字。 |
 
@@ -33,7 +33,7 @@ Authorization: Bearer <deviceToken-or-mcpToken>
 
 不要把 token 放到 URL、query string、日志或示例配置中。
 
-MCP 令牌可排队有限手机动作，但实际执行始终由 Android 本地开关、系统权限和逐次手机确认控制；它不是设备上传/管理令牌，也不能绕过手机确认。
+MCP 令牌可排队有限手机动作，但执行始终受 Android 本机独立开关与审批模式约束。默认“始终审批”会逐次确认；本机“自动允许（包括高风险操作）”会跳过 App 内确认，仍不能绕过本机授权开关、系统权限、文件选择器或相机界面。Worker/MCP 无法读取或修改审批模式。
 
 每设备最多一个待处理动作；两分钟后过期。参数和结果以 JSON 临时存储在 D1：未处理参数会在手机下一次轮询、后续请求或五分钟 Cron 清理时删除；MCP 一次性读取终态结果后立即删除该行。未消费的结果正文在完成约 10–15 分钟后清除，终态/过期行在 24 小时后清理。短信正文和屏幕文字会经过此 Worker 队列。
 
@@ -95,7 +95,7 @@ Content-Type: application/json
 
 ## 手机动作队列
 
-`POST /v1/actions` 使用 MCP 令牌创建请求。请求只会排队，手机必须在线并完成本机授权/确认后才执行。每设备最多一个待处理请求，2 分钟未处理即过期；重复排队返回 `409 action_pending`。
+`POST /v1/actions` 使用 MCP 令牌创建请求。请求只会排队；手机在线后先检查本机独立动作开关和系统权限，再按手机本地审批模式执行（默认“始终审批”；“自动允许（包括高风险操作）”可跳过 App 内逐次确认）。Worker/MCP 不能修改该模式；系统文件选择器和相机界面仍需要用户操作。每设备最多一个待处理请求，2 分钟未处理即过期；重复排队返回 `409 action_pending`。
 
 ```json
 {"action":"screen.tap","args":{"x":5000,"y":5000}}
@@ -108,11 +108,15 @@ Content-Type: application/json
 | `screen.read`、`screen.back`、`screen.home` | `{}` | 屏幕读取最多返回当前活动窗口 100 个无障碍节点。 |
 | `screen.tap` | `x`, `y` | 整数坐标按屏幕宽/高归一化，范围 0–10000。 |
 | `screen.swipe` | `startX`, `startY`, `endX`, `endY`, `durationMs` | 坐标 0–10000；时长 100–1500 ms。 |
-| `screen.type` | `text` | 1–500 字符；手机确认后仅写入非密码的当前输入焦点。 |
+| `screen.type` | `text` | 1–500 字符；仅写入非密码的当前输入焦点。 |
 | `sms.read` | `limit`（1–20），可选 `address` | 最多 20 条；结果按 schema 校验。 |
-| `sms.send` | `address`, `text` | 号码 5–40 字符；正文 1–1600 字符。手机每次确认均显示完整号码与正文。 |
+| `sms.send` | `address`, `text` | 号码 5–40 字符；正文 1–1600 字符。始终审批时显示完整号码与正文。 |
+| `file.read` | `{}` | 每次由 Android 系统选择器选择单个文本文件；最多返回 12 KiB，不接受设备路径。 |
+| `file.write` | `fileName`, `content` | 文件名 1–80 字符且不接受路径分隔符；文本最多 4,000 UTF‑8 字节。Android“另存为”选择器让用户选目标。 |
+| `camera.capture` | `{}` | 使用 Android 系统相机；仅回传最多 20 KiB 的 JPEG 预览，不保存原图。 |
+| `code.run` | `code` | 最多 4,000 UTF‑8 字节的内联 JavaScript；Rhino 限制 100,000 条指令、2 秒运行和 4,000 字节输出，不暴露 Java/Android、文件、网络或原生桥接。没有独立硬内存配额，仅应运行可信代码。 |
 
-`202` 返回 `{requestId, action, status: "pending", createdAt, expiresAt}`。MCP 用 `GET /v1/actions/{requestId}` 查询，状态可为 `pending`、`completed`、`denied`、`failed` 或 `expired`；读取终态时原子删除请求行，成功结果仅返回一次。手机通过 `GET /v1/device/actions/next` 拉取，并以 `POST /v1/device/actions/{requestId}/result` 回传 `completed`、`denied` 或 `failed`。动作参数和结果以 D1 JSON 临时存储：过期参数在下一次手机轮询、后续请求或五分钟 Cron 清理时删除；未消费结果正文在完成约 10–15 分钟后清除，队列行在 24 小时后清理。
+`202` 返回 `{requestId, action, status: "pending", createdAt, expiresAt}`。MCP 用 `GET /v1/actions/{requestId}` 查询，状态可为 `pending`、`completed`、`denied`、`failed` 或 `expired`；读取终态时原子删除请求行，成功结果仅返回一次。手机可用 `GET /v1/device/actions/next?actions=file.read,file.write,camera.capture,code.run` 按动作组轮询；不带参数时返回任一最早请求，未知/重复过滤项返回 `400 invalid_action_filter`。手机以 `POST /v1/device/actions/{requestId}/result` 回传结果，Worker 按动作专属 schema 和 32 KiB JSON 总大小校验。MCP 工具包括 `request_phone_file_read`、`request_phone_file_write`、`request_phone_camera_capture` 和 `run_phone_javascript`。动作参数和结果以 D1 JSON 临时存储：未处理参数在轮询、后续请求或五分钟 Cron 清理时删除；未消费结果正文约 10–15 分钟后清除，队列行 24 小时后清理。
 
 ## 快照与设备删除
 

@@ -19,15 +19,15 @@ The Android app verifies GitHub by submitting a pasted PAT; new-device pairing a
 | `GET /v1/webhook` | `mcpToken` | State and update time only. |
 | `PUT /v1/webhook`, `DELETE /v1/webhook` | `deviceToken` | Configure, enable, or delete destination. |
 | `DELETE /v1/device` | `deviceToken` | Revoke device and cascade-delete its data; a legacy unlinked device may only use its old token to revoke itself. |
-| `POST /v1/actions` | `mcpToken` | Validate and enqueue a screen/SMS action; at most one pending request per device. |
+| `POST /v1/actions` | `mcpToken` | Validate and enqueue a screen, SMS, file, camera, or code action; at most one pending request per device. |
 | `GET /v1/actions/{requestId}` | `mcpToken` | Read action status; a terminal row is atomically deleted when consumed, so the result is returned once. |
-| `GET /v1/device/actions/next` | `deviceToken` | Phone retrieves the oldest unexpired request. |
+| `GET /v1/device/actions/next` | `deviceToken` | Phone retrieves the oldest unexpired request; an `actions` query parameter can narrow the action types but grants no authority. |
 | `POST /v1/device/actions/{requestId}/result` | `deviceToken` | Phone submits a completed/denied/failed result using the action-specific schema. |
 | `POST /mcp` | `mcpToken` | Read context, enqueue bounded phone actions, or send to the configured webhook. |
 
 Use `Authorization: Bearer <token>`. Never put tokens in URLs, query strings, or logs.
 
-The MCP token can enqueue bounded phone actions, but Android's local toggles, system permissions, and per-action phone confirmation govern execution. It is not the device upload/management token and cannot bypass phone consent.
+The MCP token can enqueue bounded phone actions, but execution always depends on Android's local toggles and approval mode. **Always approve** is the default and prompts for each action; local **Auto-allow (including high-risk actions)** skips in-app prompts but cannot bypass app toggles, system permissions, Android file pickers, or the system camera UI. Worker/MCP cannot read or change the local approval mode.
 
 Each device can have at most one pending action; requests expire after two minutes. D1 temporarily stores JSON arguments/results: unhandled arguments are cleared on the next phone poll, a later request, or the five-minute Cron cleanup. MCP atomically consumes a terminal result once, deleting its row. Unconsumed result bodies are cleared about 10–15 minutes after completion; terminal/expired rows are removed after 24 hours. SMS bodies and screen text pass through this Worker queue.
 
@@ -89,7 +89,7 @@ Allowed categories: `location`, `battery`, `usage`, `accessibility`, `device`, `
 
 ## Phone-action queue
 
-`POST /v1/actions` uses the MCP token to enqueue a request. It only queues work; the phone must be online and pass local authorization/confirmation before execution. Each device has at most one pending request. It expires after two minutes; another pending request returns `409 action_pending`.
+`POST /v1/actions` uses the MCP token to enqueue a request. It only queues work; when online, the phone checks its independent action toggles and Android permissions, then follows its locally stored approval mode (default: **Always approve**; **Auto-allow (including high-risk actions)** can skip the in-app prompt). The Worker/MCP cannot change that mode; the system file picker and camera UI still require user interaction. Each device has at most one pending request. It expires after two minutes; another pending request returns `409 action_pending`.
 
 ```json
 {"action":"screen.tap","args":{"x":5000,"y":5000}}
@@ -102,11 +102,15 @@ Allowed actions and arguments:
 | `screen.read`, `screen.back`, `screen.home` | `{}` | Screen read returns at most 100 accessibility nodes from the active window. |
 | `screen.tap` | `x`, `y` | Integer coordinates normalized to screen width/height in the range 0–10000. |
 | `screen.swipe` | `startX`, `startY`, `endX`, `endY`, `durationMs` | Coordinates 0–10000; duration 100–1500 ms. |
-| `screen.type` | `text` | 1–500 characters; after phone confirmation, text is set only in a focused non-password field. |
+| `screen.type` | `text` | 1–500 characters; text is set only in a focused non-password field. |
 | `sms.read` | `limit` (1–20), optional `address` | At most 20 messages; response is schema-validated. |
-| `sms.send` | `address`, `text` | Address 5–40 characters; body 1–1,600 characters. Each confirmation displays the full address and body. |
+| `sms.send` | `address`, `text` | Address 5–40 characters; body 1–1,600 characters. Always-approve prompts display the full address and body. |
+| `file.read` | `{}` | Android's system picker selects one text file per request; at most 12 KiB is returned. No device path is accepted. |
+| `file.write` | `fileName`, `content` | Filename 1–80 characters with no path separators; at most 4,000 UTF-8 bytes. Android's Save As picker lets the user choose the destination. |
+| `camera.capture` | `{}` | Uses Android's system camera; returns only a JPEG preview up to 20 KiB and does not save the original. |
+| `code.run` | `code` | Inline JavaScript up to 4,000 UTF-8 bytes. Rhino limits execution to 100,000 instructions, 2 seconds, and 4,000 output bytes; no Java/Android, file, network, or native bridge is exposed. There is no separate hard memory quota; run trusted code only. |
 
-`202` returns `{requestId, action, status: "pending", createdAt, expiresAt}`. MCP polls `GET /v1/actions/{requestId}`; status is `pending`, `completed`, `denied`, `failed`, or `expired`. Reading a terminal result atomically deletes the request row, so success content is returned once. The phone polls `GET /v1/device/actions/next` and posts `completed`, `denied`, or `failed` to `POST /v1/device/actions/{requestId}/result`. Arguments/results are temporarily stored as D1 JSON: expired pending arguments are cleared by the next request/poll or five-minute Cron cleanup; unread result bodies are cleared about 10–15 minutes after completion, and queue rows after 24 hours.
+`202` returns `{requestId, action, status: "pending", createdAt, expiresAt}`. MCP polls `GET /v1/actions/{requestId}`; status is `pending`, `completed`, `denied`, `failed`, or `expired`. Reading a terminal result atomically deletes the request row, so success content is returned once. The phone can use `GET /v1/device/actions/next?actions=file.read,file.write,camera.capture,code.run` to poll a subset; without the parameter it receives the oldest request of any type, while unknown or duplicate filter values return `400 invalid_action_filter`. The phone posts results to `POST /v1/device/actions/{requestId}/result`; Worker checks action-specific schemas and a 32 KiB total JSON limit. MCP tools are `request_phone_file_read`, `request_phone_file_write`, `request_phone_camera_capture`, and `run_phone_javascript`. Arguments/results are temporarily stored as D1 JSON: expired pending arguments are cleared by the next request/poll or five-minute Cron cleanup; unread result bodies are cleared about 10–15 minutes after completion, and queue rows after 24 hours.
 
 ## Delete and revoke
 

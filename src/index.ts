@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { authenticate, authenticateDeviceForRevocation, consumeActionResult, getAction, getContext, getWebhook, listContext, listWebhookDeliveries, nextAction, toPublicContext, touchDevice } from "./db.js";
-import { resultWithinLimit, validateActionRequest, validateActionResult, type DeviceAction } from "./actions.js";
+import { ACTIONS, resultWithinLimit, validateActionRequest, validateActionResult, type DeviceAction } from "./actions.js";
 import { decryptWebhookConfig, encryptWebhookConfig, signWebhookBody } from "./security.js";
 import { handleGitHubAuthPoll, handleGitHubAuthStart, handleGitHubPatAuth, handleLegacyPairEndpoint } from "./github-auth.js";
 import { handleOAuthAuthorize, handleOAuthDeviceApprove, handleOAuthPoll, handleOAuthRegistration, handleOAuthToken, oauthMetadata, resourceMetadata } from "./oauth.js";
@@ -271,8 +271,16 @@ async function readActionResult(env: Env, deviceId: string, id: string): Promise
   return row ? json(actionPublic(row)) : json({ error: "not_found" }, 404);
 }
 
-async function getDeviceAction(env: Env, deviceId: string): Promise<Response> {
-  const row = await nextAction(env, deviceId);
+function deviceActionFilter(url: URL): DeviceAction[] | null | undefined {
+  const raw = url.searchParams.get("actions");
+  if (raw === null) return undefined;
+  const actions = raw.split(",");
+  if (actions.length === 0 || actions.some((action) => !(ACTIONS as readonly string[]).includes(action)) || new Set(actions).size !== actions.length) return null;
+  return actions as DeviceAction[];
+}
+
+async function getDeviceAction(env: Env, deviceId: string, allowedActions?: readonly DeviceAction[]): Promise<Response> {
+  const row = await nextAction(env, deviceId, allowedActions);
   if (!row) return json({ request: null });
   let args: unknown = {};
   try { args = row.args_json === null ? {} : JSON.parse(row.args_json); } catch { return json({ request: null }); }
@@ -318,18 +326,18 @@ async function handleMcp(request: Request, env: Env, device: { id: string; label
       if (String(error).toLowerCase().includes("unique")) return webhookToolResult("A phone action is already pending.", { error: "action_pending" }, true);
       throw error;
     }
-    return webhookToolResult("The action was queued for phone-side handling and confirmation.", { requestId: id, action, status: "pending", createdAt, expiresAt });
+    return webhookToolResult("The action was queued for phone-side authorization and handling under the device's local approval mode.", { requestId: id, action, status: "pending", createdAt, expiresAt });
   };
   server.registerTool(
     "request_screen_read",
     {
-      description: "Queue a screen accessibility snapshot request. Call only when the user explicitly asks to read the phone screen; the phone's screen-reading permission remains independent. This only queues the request; the phone must confirm before reading.",
+      description: "Queue a screen accessibility snapshot request only when the user explicitly asks. The phone's screen-reading toggle and local approval mode govern execution; MCP cannot change either setting.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     async () => queue("screen.read", {}),
   );
   server.registerTool("request_screen_action", {
-    description: "Queue one screen action for the phone. Call only when the user explicitly asks; screen actions require phone-side confirmation and this tool cannot bypass it. This only queues the request; the phone must confirm before acting.",
+    description: "Queue one screen action only when the user explicitly asks. The phone's local approval mode determines whether an in-app confirmation appears; MCP cannot change or bypass that setting.",
     inputSchema: z.object({
       action: z.enum(["screen.tap", "screen.swipe", "screen.back", "screen.home", "screen.type"]),
       x: z.number().int().min(0).max(10000).optional(),
@@ -352,7 +360,7 @@ async function handleMcp(request: Request, env: Env, device: { id: string; label
   server.registerTool(
     "request_sms_read",
     {
-      description: "Queue an SMS read request only when the user explicitly asks; SMS read permission is independent and the phone handles it locally. This only queues the request; the phone must confirm before reading.",
+      description: "Queue an SMS read request only when the user explicitly asks. SMS permission and approval mode are enforced on the phone; MCP cannot change local settings.",
       inputSchema: z.object({ limit: z.number().int().min(1).max(20), address: z.string().max(40).optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
@@ -364,13 +372,58 @@ async function handleMcp(request: Request, env: Env, device: { id: string; label
   server.registerTool(
     "request_sms_send",
     {
-      description: "Queue an SMS send request only when the user explicitly asks. This only queues the request; the phone must display the number and body and obtain confirmation for every send; no parameter can skip that confirmation.",
+      description: "Queue an SMS send request only when the user explicitly asks. The phone's local approval mode determines whether an in-app prompt appears; no MCP parameter can change or bypass that setting, and Android's SMS permission remains required.",
       inputSchema: z.object({ address: z.string().min(5).max(40), text: z.string().min(1).max(1600) }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
     async (input) => {
       const checked = validateActionRequest({ action: "sms.send", args: input });
       return checked ? queue("sms.send", checked.args) : webhookToolResult("Invalid SMS send parameters.", { error: "invalid_action" }, true);
+    },
+  );
+  server.registerTool(
+    "request_phone_file_read",
+    {
+      description: "Queue one text-file read only when the user explicitly asks. The phone must have file reading enabled and the owner must choose a single file in Android's system picker; only up to 12 KiB of text is returned through the paired Worker. No path or directory browsing is accepted.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async () => queue("file.read", {}),
+  );
+  server.registerTool(
+    "request_phone_file_write",
+    {
+      description: "Queue one bounded text write only when the user explicitly asks. Android must have file writing enabled; the system Save As picker requires the owner to choose the destination, and the request cannot name a device path. Existing-file handling is controlled by the document provider.",
+      inputSchema: z.object({
+        fileName: z.string().min(1).max(80),
+        content: z.string().max(4000).refine((value) => new TextEncoder().encode(value).byteLength <= 4000),
+      }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    async (input) => {
+      const checked = validateActionRequest({ action: "file.write", args: input });
+      return checked ? queue("file.write", checked.args) : webhookToolResult("Invalid phone file write parameters.", { error: "invalid_action" }, true);
+    },
+  );
+  server.registerTool(
+    "request_phone_camera_capture",
+    {
+      description: "Queue a photo preview only when the user explicitly asks. The phone must have camera capture enabled and the owner must use Android's system camera UI; only a compressed thumbnail is returned, not a saved original photo.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async () => queue("camera.capture", {}),
+  );
+  server.registerTool(
+    "run_phone_javascript",
+    {
+      description: "Run a short inline JavaScript snippet only when the user explicitly asks. The paired phone runs it in a constrained Rhino interpreter with no Android/Java, file, network, or native bridge access and instruction, time, and output limits; it has no separate hard memory quota. This does not read or execute a phone file; the local code toggle and approval mode govern it.",
+      inputSchema: z.object({
+        code: z.string().min(1).max(4000).refine((value) => new TextEncoder().encode(value).byteLength <= 4000),
+      }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ code }) => {
+      const checked = validateActionRequest({ action: "code.run", args: { code } });
+      return checked ? queue("code.run", checked.args) : webhookToolResult("Invalid JavaScript input.", { error: "invalid_action" }, true);
     },
   );
   server.registerTool(
@@ -528,7 +581,9 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
     const device = await authenticate(request, env, "write");
     if (!device) return json({ error: "unauthorized" }, 401);
     await touchDevice(env, device.id);
-    return getDeviceAction(env, device.id);
+    const allowedActions = deviceActionFilter(url);
+    if (allowedActions === null) return json({ error: "invalid_action_filter" }, 400);
+    return getDeviceAction(env, device.id, allowedActions);
   }
   if (url.pathname.startsWith("/v1/device/actions/") && url.pathname.endsWith("/result")) {
     if (request.method !== "POST") return methodNotAllowed("POST");
