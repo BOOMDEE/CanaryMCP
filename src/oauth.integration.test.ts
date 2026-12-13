@@ -24,7 +24,7 @@ const migrations = [
   "migrations/0008_oauth_abuse_limits.sql",
 ];
 
-type ProviderState = { tokenCalls: number; deviceCalls: number; accessToken: string };
+type ProviderState = { tokenCalls: number; deviceCalls: number; accessToken: string; redirectModes: string[] };
 let db: D1Database;
 let env: Env;
 let provider: ProviderState;
@@ -100,9 +100,10 @@ async function allowNextPoll(sessionId: string) {
 
 beforeAll(async () => {
   originalFetch = globalThis.fetch;
-  provider = { tokenCalls: 0, deviceCalls: 0, accessToken: "github-access-token" };
+  provider = { tokenCalls: 0, deviceCalls: 0, accessToken: "github-access-token", redirectModes: [] };
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (["https://github.com/login/device/code", "https://github.com/login/oauth/access_token", "https://api.github.com/user"].includes(url)) provider.redirectModes.push(String(init?.redirect));
     if (url === "https://github.com/login/device/code") {
       provider.deviceCalls++;
       return new Response(JSON.stringify({ device_code: "device-code-local", user_code: "ABCD-EFGH", expires_in: 900, interval: 5 }), { status: 200 });
@@ -162,6 +163,7 @@ describe("OAuth against isolated Miniflare D1", () => {
     expect(pollBodies.filter((p) => typeof p.redirect === "string")).toHaveLength(1);
     expect(pollBodies.filter((p) => p.status === "pending")).toHaveLength(1);
     expect(provider.tokenCalls).toBe(1);
+    expect(provider.redirectModes).toEqual(["manual", "manual", "manual"]);
     const redirect = pollBodies.find((p) => p.redirect)?.redirect as string;
     const code = new URL(redirect).searchParams.get("code");
     expect(new URL(redirect).searchParams.get("state")).toBe("state-123");

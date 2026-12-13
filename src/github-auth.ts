@@ -166,7 +166,7 @@ async function requestGitHubDeviceCode(clientId: string): Promise<{
       "user-agent": "CanaryMCP",
     },
     body: JSON.stringify({ client_id: clientId, scope: "read:user" }),
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(8_000),
   });
   const data: unknown = await response.json().catch(() => null);
@@ -214,7 +214,7 @@ async function pollGitHubForAccessToken(clientId: string, deviceCode: string): P
         device_code: deviceCode,
         grant_type: DEVICE_GRANT_TYPE,
       }),
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(8_000),
     });
     data = await response.json().catch(() => null);
@@ -241,7 +241,7 @@ async function verifyGitHubProfile(accessToken: string): Promise<GitHubProfile |
         "user-agent": "CanaryMCP",
         "x-github-api-version": "2022-11-28",
       },
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(8_000),
     });
     if (!response.ok) return null;

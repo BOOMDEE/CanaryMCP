@@ -13,6 +13,7 @@
 ### 安全与隐私 / Security and privacy
 
 - 关闭旧 `/v1/pair` 入口；GitHub 登录启动按 IP 哈希计数限流，轮询遵守 GitHub Device Flow 间隔，会话中的 device code 以 AES-GCM 加密保存并一次性消费。
+- GitHub Device Flow 与用户资料请求不跟随上游重定向，兼容 Cloudflare Workers Fetch 运行时。
 - D1 增加 GitHub 身份、Device Flow 会话、登录限流和 MCP token 哈希 migration；旧未绑定设备只保留自撤销能力。
 - 部署要求 GitHub OAuth App 启用 Device Flow，并设置 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID` 与 `CANARYMCP_GITHUB_ALLOWED_USER_ID` repository variables。
 
