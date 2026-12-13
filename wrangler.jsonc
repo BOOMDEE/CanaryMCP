@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
   "workers_dev": true,
-  "keep_vars": true,
+  "keep_vars": false,
   "routes": [
     { "pattern": "canary-mcp.boomdee.dpdns.org", "custom_domain": true },
     { "pattern": "canarymcp.boomdee.dpdns.org", "custom_domain": true }
