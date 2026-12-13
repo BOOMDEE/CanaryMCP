@@ -36,6 +36,7 @@ function envWithDb(handlers: {
         bind(...bound: unknown[]) { values = bound; return this; },
         get values() { return values; },
         async first<T>() { return await handlers.first?.(sql, values) as T ?? null; },
+        async all<T>() { return { results: [] as T[] }; },
         async run() { return await handlers.run?.(sql, values) ?? { success: true, meta: { changes: 1 } }; },
       };
     },

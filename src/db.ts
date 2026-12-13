@@ -2,7 +2,7 @@ import type { ContextRecord, DeviceActionRecord, DeviceRecord, Env, WebhookRecor
 import { sha256Base64Url } from "./security.js";
 import { validateContextInput } from "./validation.js";
 
-export async function authenticate(request: Request, env: Env, scope: "read" | "write"): Promise<DeviceRecord | null> {
+export async function authenticate(request: Request, env: Env, scope: "read" | "write", resource?: string): Promise<DeviceRecord | null> {
   const authorization = request.headers.get("authorization");
   const match = authorization?.match(/^Bearer\s+([A-Za-z0-9_-]{32,128})$/u);
   if (!match) return null;
@@ -15,8 +15,9 @@ export async function authenticate(request: Request, env: Env, scope: "read" | "
        FROM device_mcp_tokens AS t
        JOIN devices AS d ON d.id = t.device_id
        WHERE t.token_hash = ?1 AND t.expires_at > ?2
-         AND t.github_user_id = d.github_user_id AND d.github_user_id = ?3`,
-    ).bind(tokenHash, new Date().toISOString(), ownerId).first<DeviceRecord>();
+         AND t.github_user_id = d.github_user_id AND d.github_user_id = ?3
+         AND (?4 IS NULL OR t.resource IS NULL OR t.resource = ?4)`,
+    ).bind(tokenHash, new Date().toISOString(), ownerId, resource ?? null).first<DeviceRecord>();
   }
   return env.DB.prepare(
     `SELECT id, label, created_at, last_seen_at, github_user_id, github_login

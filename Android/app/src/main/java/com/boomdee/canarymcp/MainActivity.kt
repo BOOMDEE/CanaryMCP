@@ -112,7 +112,9 @@ private fun CanaryHome() {
     val tokenStore = remember { SecureTokenStore(context) }
     val snackbars = remember { SnackbarHostState() }
 
-    var workerUrl by rememberSaveable { mutableStateOf(settings.getString("worker_url", "") ?: "") }
+    var workerUrl by rememberSaveable {
+        mutableStateOf(settings.getString("worker_url", "https://canarymcp.boomdee.dpdns.org") ?: "")
+    }
     var pairingSecret by rememberSaveable { mutableStateOf("") }
     var paired by remember { mutableStateOf(tokenStore.readDeviceToken() != null) }
     var deviceLabel by rememberSaveable { mutableStateOf(settings.getString("device_label", "Android 手机") ?: "Android 手机") }
@@ -121,6 +123,7 @@ private fun CanaryHome() {
     var githubLogin by rememberSaveable { mutableStateOf(settings.getString("github_login", "") ?: "") }
     var mcpTokenExpiresAt by rememberSaveable { mutableStateOf(settings.getString("mcp_token_expires_at", "") ?: "") }
     var githubChallenge by remember { mutableStateOf<CloudApi.GitHubChallenge?>(null) }
+    var oauthSessionId by rememberSaveable { mutableStateOf("") }
     var githubAuthJob by remember { mutableStateOf<Job?>(null) }
     var isBusy by remember { mutableStateOf(false) }
     var askRevoke by remember { mutableStateOf(false) }
@@ -468,6 +471,24 @@ private fun CanaryHome() {
         }
     }
 
+    fun approveOAuthSession() {
+        val session = oauthSessionId.trim()
+        val token = tokenStore.readDeviceToken()
+        if (token == null || !Regex("^[0-9a-f-]{36}$", RegexOption.IGNORE_CASE).matches(session)) {
+            scope.launch { snackbars.showSnackbar("请输入浏览器显示的有效 OAuth 会话 ID；不会发送设备令牌给 ChatGPT。") }
+            return
+        }
+        scope.launch {
+            try {
+                CloudApi(workerUrl, token).approveOAuthSession(session)
+                oauthSessionId = ""
+                snackbars.showSnackbar("已批准该 OAuth 会话；浏览器将继续完成 GitHub 授权。")
+            } catch (_: Exception) {
+                snackbars.showSnackbar("OAuth 会话批准失败或已过期。")
+            }
+        }
+    }
+
     LaunchedEffect(lifecycleOwner, paired, workerUrl) {
         if (!paired) return@LaunchedEffect
         val token = tokenStore.readDeviceToken() ?: return@LaunchedEffect
@@ -528,7 +549,12 @@ private fun CanaryHome() {
                 placeholder = { Text("https://canary-mcp.<你的账号>.workers.dev") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 singleLine = true,
-                supportingText = { Text(if (paired) "请先撤销设备配对后再更换 Worker。" else "正式 Worker 使用 HTTPS；Debug 版仅对本机测试地址允许 HTTP。") },
+                supportingText = {
+                    Text(
+                        if (paired) "请先撤销设备配对后再更换 Worker。"
+                        else "设备 API 使用此域名下的 /v1 接口；MCP 客户端地址：https://canarymcp.boomdee.dpdns.org/mcp"
+                    )
+                },
             )
             OutlinedTextField(
                 value = deviceLabel,
@@ -573,6 +599,17 @@ private fun CanaryHome() {
                             }) { Text("复制完整设备 ID") }
                         }
                         Text("MCP 地址：${workerUrl.trimEnd('/')}/mcp", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(
+                            value = oauthSessionId,
+                            onValueChange = { oauthSessionId = it.take(64) },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("ChatGPT OAuth 会话 ID（可选）") },
+                            supportingText = { Text("从浏览器授权页复制会话 ID 后批准；不会把设备访问令牌交给 ChatGPT。") },
+                            singleLine = true,
+                        )
+                        OutlinedButton(onClick = { approveOAuthSession() }, enabled = !isBusy && oauthSessionId.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                            Text("批准 ChatGPT OAuth 会话")
+                        }
                         if (!githubLinked) {
                             Text("此设备来自旧版配对；GitHub 绑定前，云端访问会保持关闭。认领成功后旧设备令牌立即轮换。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             OutlinedButton(

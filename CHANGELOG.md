@@ -7,7 +7,8 @@
 ### 新增 / Added
 
 - 新设备配对与 MCP 访问采用两个独立 GitHub Device Flow 登录；Worker 对 GitHub 数值 User ID 做 allowlist 校验，仅请求 `read:user`，GitHub access token 不返回 App/MCP。
-- 将设备写 token 与 MCP token 分离；MCP token 有效 30 天且每设备只保留一个有效值，重新登录会轮换旧 token。旧设备须 GitHub 认领并轮换写 token 后才能恢复云端访问。
+- 将设备写 token 与 MCP token 分离；Android GitHub 登录产生的 MCP token 有效 30 天且每设备只保留一个有效值，重新登录会轮换该旧 token。旧设备须 GitHub 认领并轮换写 token 后才能恢复云端访问。
+- 新增 ChatGPT 自定义 MCP 所需的 OAuth 2.0 元数据、动态客户端注册、Authorization Code + S256 PKCE；授权码一次性消费并绑定注册回调、state、challenge、GitHub allowlist 账号及明确设备 ID。OAuth 另发放 30 天、限定 MCP resource 的令牌，不轮换旧版令牌，并要求用户在已配对设备批准会话。
 
 ### 安全与隐私 / Security and privacy
 

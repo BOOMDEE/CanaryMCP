@@ -5,6 +5,12 @@
   "compatibility_date": "2026-11-14",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
+  "workers_dev": true,
+  "keep_vars": true,
+  "routes": [
+    { "pattern": "canary-mcp.boomdee.dpdns.org", "custom_domain": true },
+    { "pattern": "canarymcp.boomdee.dpdns.org", "custom_domain": true }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

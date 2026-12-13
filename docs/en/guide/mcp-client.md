@@ -1,6 +1,6 @@
 # MCP client
 
-CanaryMCP exposes a Streamable HTTP MCP endpoint at `https://<worker-domain>/mcp`. Authenticate with the **MCP token issued after a separate GitHub login in Android**, not the device-write token. MCP tokens last 30 days; each new login revokes the device's previous MCP token. It can read context and enqueue bounded phone actions; phone-side consent still controls execution.
+CanaryMCP exposes a Streamable HTTP MCP endpoint at `https://<worker-domain>/mcp`. Authenticate with the **MCP token issued after a separate GitHub login in Android**, not the device-write token. MCP tokens last 30 days. It can read context and enqueue bounded phone actions; phone-side consent still controls execution.
 
 ```json
 {
@@ -27,6 +27,14 @@ Client configuration formats vary; use the client’s own fields or UI. This is 
 | `request_sms_read` | `limit` (1–20), optional `address` | Queues a read request; the phone must confirm and have separate SMS-read consent, the default SMS role, and Android permission. |
 | `request_sms_send` | `address` and `text` | For every message, the phone shows the full destination and body and asks for confirmation; carrier charges may apply. |
 | `get_phone_action_result` | `requestId` | Retrieves a queued request's status; terminal results are consumed once. |
+
+## Standard OAuth and migrations
+
+The ChatGPT OAuth flow uses GitHub Device Flow and binds the redirect URI, PKCE challenge, state, client, and approved device. OAuth re-authorization does **not** revoke a legacy token. The old token-rotation behavior applies only to native Android re-pairing or related native login operations.
+
+Before production, apply every pending migration in order: `0005_standard_oauth.sql`, `0006_oauth_resource_device_approval.sql`, `0007_oauth_token_tracking.sql`, and `0008_oauth_abuse_limits.sql`. Migration 0008 adds atomic D1 limits for public registration, authorization starts, and polling, plus an IP hash on incomplete OAuth sessions. Deployment, external ChatGPT interoperability, and real-device authorization still require staging/production verification.
+
+Dynamic OAuth clients record their last use during registration, authorization, and code exchange. The Worker Cron removes clients unused for 180 days when they have no unexpired authorization session or code, keeping the registration table bounded without interrupting an active flow. After that idle period, the client ID is no longer valid and the MCP client must register and authorize again; client IDs are not permanent. Clients created by older migrations have no `last_used_at` and are evaluated using `created_at`, avoiding a destructive migration conflict.
 
 Ask the model to read only the categories needed for the task. Treat context as private; do not infer that missing data means the user denied permission or that a category is empty.
 

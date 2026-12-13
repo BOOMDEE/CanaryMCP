@@ -110,6 +110,27 @@ describe("device and MCP token scopes", () => {
     expect(Date.parse(String(values[1]))).toBeGreaterThan(Date.now() - 5_000);
   });
 
+  it("keeps legacy NULL-resource tokens working while constraining resource-bound tokens", async () => {
+    let statement = "";
+    let values: unknown[] = [];
+    const env = {
+      GITHUB_ALLOWED_USER_ID: "1234567",
+      DB: {
+        prepare(sql: string) {
+          statement = sql;
+          return {
+            bind(...bound: unknown[]) { values = bound; return this; },
+            async first() { return null; },
+          };
+        },
+      },
+    } as unknown as Env;
+    await authenticate(new Request("https://worker.test/mcp", { headers: { authorization: "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }), env, "read", "https://worker.test/mcp");
+    expect(statement).toContain("t.resource IS NULL OR t.resource = ?4");
+    expect(values[3]).toBe("https://worker.test/mcp");
+    expect(statement).not.toContain("invalid.example");
+  });
+
   it("accepts the bound device write token only, without accepting it as an MCP token", async () => {
     const statements: string[] = [];
     const env = {

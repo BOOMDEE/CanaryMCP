@@ -88,6 +88,16 @@ class CloudApi(private val baseUrl: String, private val token: String? = null) {
         )
     }
 
+    suspend fun approveOAuthSession(sessionId: String) = withContext(Dispatchers.IO) {
+        require(Regex("^[0-9a-f-]{36}$", RegexOption.IGNORE_CASE).matches(sessionId)) { "OAuth 会话 ID 无效。" }
+        request(
+            method = "POST",
+            path = "/oauth/device-approve",
+            body = JSONObject().put("sessionId", sessionId),
+            authenticated = true,
+        )
+    }
+
     suspend fun upload(category: String, capturedAt: String, payload: JSONObject) = withContext(Dispatchers.IO) {
         request(
             method = "POST",

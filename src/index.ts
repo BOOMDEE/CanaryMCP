@@ -5,6 +5,7 @@ import { authenticate, authenticateDeviceForRevocation, consumeActionResult, get
 import { resultWithinLimit, validateActionRequest, validateActionResult, type DeviceAction } from "./actions.js";
 import { decryptWebhookConfig, encryptWebhookConfig, signWebhookBody } from "./security.js";
 import { handleGitHubAuthPoll, handleGitHubAuthStart, handleLegacyPairEndpoint } from "./github-auth.js";
+import { handleOAuthAuthorize, handleOAuthDeviceApprove, handleOAuthPoll, handleOAuthRegistration, handleOAuthToken, oauthMetadata, resourceMetadata } from "./oauth.js";
 import { isContextCategory, validateContextInput, validateWebhookConfiguration, validateWebhookMessage } from "./validation.js";
 import { CONTEXT_CATEGORIES, type ContextCategory, type Env } from "./types.js";
 
@@ -17,9 +18,10 @@ const MAX_CONTEXT_BODY = 40 * 1024;
 const MAX_WEBHOOK_CONFIG_BODY = 8 * 1024;
 const MAX_ACTION_BODY = 8 * 1024;
 const RETENTION_DAYS = 7;
+const OAUTH_CLIENT_IDLE_DAYS = 180;
 
-function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
+function json(data: unknown, status = 200, extraHeaders?: HeadersInit): Response {
+  return new Response(JSON.stringify(data), { status, headers: { ...JSON_HEADERS, ...extraHeaders } });
 }
 
 function actionPublic(row: { id: string; action: string; args_json: string | null; result_json: string | null; status: string; created_at: string; expires_at: string; completed_at: string | null; result_consumed_at: string | null }) {
@@ -28,6 +30,18 @@ function actionPublic(row: { id: string; action: string; args_json: string | nul
   try { if (row.args_json !== null) args = JSON.parse(row.args_json); } catch { /* fail closed */ }
   try { if (row.result_json !== null) result = JSON.parse(row.result_json); } catch { /* fail closed */ }
   return { requestId: row.id, action: row.action, ...(args === undefined ? {} : { args }), status: row.status, createdAt: row.created_at, expiresAt: row.expires_at, completedAt: row.completed_at, resultConsumedAt: row.result_consumed_at, ...(result === undefined ? {} : { result }) };
+}
+
+function mcpOriginAllowed(request: Request, env: Env): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return true;
+  const allowed = new Set([new URL(request.url).origin, "https://chatgpt.com"]);
+  for (const value of (env.MCP_ALLOWED_ORIGINS ?? "").split(",")) {
+    const candidate = value.trim();
+    if (!candidate) continue;
+    try { const url = new URL(candidate); if (url.protocol === "https:" || url.protocol === "http:") allowed.add(url.origin); } catch { /* ignore malformed configuration */ }
+  }
+  return allowed.has(origin);
 }
 
 function methodNotAllowed(allow: string): Response {
@@ -457,6 +471,25 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
       return json({ error: "database_unavailable" }, 503);
     }
   }
+  if (url.pathname === "/.well-known/oauth-authorization-server") {
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    return oauthMetadata(url);
+  }
+  if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    return resourceMetadata(url);
+  }
+  if (url.pathname === "/oauth/register") return handleOAuthRegistration(request, env);
+  if (url.pathname === "/oauth/authorize") return handleOAuthAuthorize(request, env);
+  if (url.pathname === "/oauth/device-approve") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleOAuthDeviceApprove(request, env);
+  }
+  if (url.pathname === "/oauth/poll") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleOAuthPoll(request, env);
+  }
+  if (url.pathname === "/oauth/token") return handleOAuthToken(request, env);
   if (url.pathname === "/v1/auth/github/device") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleGitHubAuthStart(request, env);
@@ -471,8 +504,9 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
   }
   if (url.pathname === "/mcp") {
     if (request.method !== "POST") return methodNotAllowed("POST");
-    const device = await authenticate(request, env, "read");
-    if (!device) return json({ error: "unauthorized" }, 401);
+    if (!mcpOriginAllowed(request, env)) return json({ error: "forbidden_origin" }, 403);
+    const device = await authenticate(request, env, "read", `${url.origin}/mcp`);
+    if (!device) return json({ error: "unauthorized" }, 401, { "www-authenticate": `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource"` });
     await touchDevice(env, device.id);
     return handleMcp(request, env, device);
   }
@@ -580,6 +614,16 @@ export default {
           .bind(Math.floor(Date.now() / 1000) - 24 * 60 * 60).run(),
         env.DB.prepare("DELETE FROM device_mcp_tokens WHERE expires_at <= ?1")
           .bind(now).run(),
+        env.DB.prepare(
+          `DELETE FROM oauth_clients
+           WHERE COALESCE(last_used_at, created_at) <= ?1
+             AND NOT EXISTS (SELECT 1 FROM oauth_sessions WHERE oauth_sessions.client_id = oauth_clients.client_id AND oauth_sessions.expires_at > ?2)
+             AND NOT EXISTS (SELECT 1 FROM oauth_codes WHERE oauth_codes.client_id = oauth_clients.client_id AND oauth_codes.expires_at > ?2)`,
+        ).bind(new Date(Date.now() - OAUTH_CLIENT_IDLE_DAYS * 24 * 60 * 60_000).toISOString(), now).run(),
+        env.DB.prepare("DELETE FROM oauth_sessions WHERE expires_at <= ?1").bind(now).run(),
+        env.DB.prepare("DELETE FROM oauth_codes WHERE expires_at <= ?1").bind(now).run(),
+        env.DB.prepare("DELETE FROM oauth_rate_limits WHERE bucket_start <= ?1")
+          .bind(Math.floor(Date.now() / 1000) - 24 * 60 * 60).run(),
       ]),
     );
   },

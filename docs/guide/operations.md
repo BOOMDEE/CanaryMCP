@@ -25,6 +25,8 @@ npm run dev
 
 新 migration 应追加连续编号 SQL 文件，并对旧数据做兼容迁移。先在本地 D1 测试；生产通过 Deploy Worker workflow 应用 migration。Cloudflare 官方提供 [`wrangler d1 migrations apply`](https://developers.cloudflare.com/workers/wrangler/commands/d1/)，此工作流默认按人工 workflow dispatch 运行，不因 push 自动更改生产。
 
+动态 OAuth 客户端由 `0008_oauth_abuse_limits.sql` 增加 `last_used_at`。每次注册、授权和授权码兑换都会刷新它；每日 Cron 回收 180 天未使用且没有未过期 session/code 的客户端。回收后客户端需重新注册和授权；活跃授权不会被回收。旧行的空 `last_used_at` 回退到 `created_at`，因此不会与已应用的旧 schema 产生冲突。
+
 线上 GitHub Actions 需要变量 `CLOUDFLARE_ACCOUNT_ID`，密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 和 `WEBHOOK_ENCRYPTION_KEY`。API Token 应只授予所需 Workers Scripts Edit 与 D1 Edit 权限。生产 `WEBHOOK_ENCRYPTION_KEY` 请用安全密码生成器产生 32 bytes 并 base64url 编码后，作为 GitHub Secret 添加；不可使用本地示例占位符。Cloudflare 官方：[Workers secrets](https://developers.cloudflare.com/workers/configuration/secrets/)。
 
 ## 文档站开发
