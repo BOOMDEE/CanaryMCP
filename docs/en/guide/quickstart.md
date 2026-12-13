@@ -11,7 +11,7 @@ From the repository root:
 ```bash
 npm ci
 cp .dev.vars.example .dev.vars
-# Set independent PAIRING_SECRET and WEBHOOK_ENCRYPTION_KEY values; also configure a Device Flow-enabled GitHub OAuth App client ID and the allowed account's numeric user ID.
+# Set independent PAIRING_SECRET and WEBHOOK_ENCRYPTION_KEY values; configure a Device Flow-enabled GitHub OAuth App client ID only if testing Remote MCP OAuth. No global user allowlist is needed; Android GitHub verification uses PAT.
 # Each value must be 43 characters; do not use the placeholders as real secrets.
 npm run db:local
 npm run dev

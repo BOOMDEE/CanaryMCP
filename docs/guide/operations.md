@@ -3,7 +3,7 @@
 ## 仓库结构
 
 - `src/`：Cloudflare Worker REST/MCP 服务、D1 数据访问、安全与校验。
-- `migrations/`：D1 schema。`0001_initial.sql` 初始化设备/快照；`0002_webhooks_and_context_categories.sql` 增加类别与 Webhook 配置/审计/限流。
+- `migrations/`：D1 schema。`0001_initial.sql` 初始化设备/快照；`0002_webhooks_and_context_categories.sql` 增加类别与 Webhook 配置/审计/限流；`0009_oauth_codes_github_user.sql` 为 OAuth 授权码绑定 GitHub 数值用户 ID。
 - `Android/`：Kotlin、Jetpack Compose App。
 - `docs/`：VitePress 中文/英文文档站。
 - `.github/workflows/ci.yml`：Worker 类型检查、单元测试、Wrangler dry-run、文档构建和 Android Debug 构建。
@@ -27,7 +27,7 @@ npm run dev
 
 动态 OAuth 客户端由 `0008_oauth_abuse_limits.sql` 增加 `last_used_at`。每次注册、授权和授权码兑换都会刷新它；每日 Cron 回收 180 天未使用且没有未过期 session/code 的客户端。回收后客户端需重新注册和授权；活跃授权不会被回收。旧行的空 `last_used_at` 回退到 `created_at`，因此不会与已应用的旧 schema 产生冲突。
 
-线上 GitHub Actions 需要变量 `CLOUDFLARE_ACCOUNT_ID`，密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 和 `WEBHOOK_ENCRYPTION_KEY`。API Token 应只授予所需 Workers Scripts Edit 与 D1 Edit 权限。生产 `WEBHOOK_ENCRYPTION_KEY` 请用安全密码生成器产生 32 bytes 并 base64url 编码后，作为 GitHub Secret 添加；不可使用本地示例占位符。Cloudflare 官方：[Workers secrets](https://developers.cloudflare.com/workers/configuration/secrets/)。
+线上 GitHub Actions 需要变量 `CLOUDFLARE_ACCOUNT_ID` 和 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`（仅用于 Remote MCP OAuth），密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 和 `WEBHOOK_ENCRYPTION_KEY`。GitHub OAuth App 需启用 Device Flow；无需配置全局 GitHub 用户白名单。API Token 应只授予所需 Workers Scripts Edit 与 D1 Edit 权限。生产 `WEBHOOK_ENCRYPTION_KEY` 请用安全密码生成器产生 32 bytes 并 base64url 编码后，作为 GitHub Secret 添加；不可使用本地示例占位符。Cloudflare 官方：[Workers secrets](https://developers.cloudflare.com/workers/configuration/secrets/)。
 
 ## 文档站开发
 

@@ -4,12 +4,13 @@
 
 ## 认证
 
-新设备必须同时通过 `PAIRING_SECRET` 和 GitHub Device Flow。Worker 只接受配置的 `GITHUB_ALLOWED_USER_ID` 数值账号 ID；GitHub OAuth 仅请求 `read:user`，access token 只在 Worker 内短暂核验身份，不返回或保存。配对返回一次性 `deviceToken`，仅用于设备上传/管理。MCP 访问不是配对时自动开放：App 还须为该设备单独启动 GitHub 登录，Worker 返回有效 30 天的 `mcpToken`；每次重新登录都会轮换该设备唯一有效的 MCP token。D1 只保存两类 CanaryMCP token 的 SHA-256 哈希，App 使用 Android Keystore 加密保存明文。
+Android App 通过粘贴 GitHub PAT 完成验证；新设备配对还须提供 `PAIRING_SECRET`。Worker 从 GitHub `/user` 取得数值账号 ID 并绑定到该设备，不设全局用户白名单；PAT 不写入 D1，也不返回给 App/MCP。建议仅授予 `read:user`，并只向你信任的 Worker 粘贴。配对返回一次性 `deviceToken`，仅用于设备上传/管理。MCP 访问不会随配对自动开放：App 还须用 PAT 为该设备单独签发有效 30 天的 `mcpToken`，并同时提供当前设备写令牌；PAT 账号必须与设备绑定账号相同。D1 只保存 CanaryMCP token 的 SHA-256 哈希，App 使用 Android Keystore 加密保存明文。Remote MCP OAuth 只有在 OAuth GitHub 账号与手机批准设备所属账号相同时，才会为该设备签发 MCP token。
 
 | 请求 | 所需令牌 | 权限 |
 | --- | --- | --- |
 | `GET /health` | 无 | DB 连通性状态。 |
-| `POST /v1/auth/github/device` | 配对模式 body 中的配对 secret；认领模式需旧设备令牌；MCP 模式需已绑定设备 ID | 创建 GitHub Device Flow 会话。 |
+| `POST /v1/auth/github/pat` | 配对模式需配对 secret；认领模式需旧设备令牌；MCP 模式需当前设备写令牌及设备 ID | 用一次性提交的 PAT 核验并完成配对、认领或 MCP token 签发。 |
+| `POST /v1/auth/github/device` | 配对模式 body 中的配对 secret；认领模式需旧设备令牌；MCP 模式需当前设备写令牌及已绑定设备 ID | 创建 GitHub Device Flow 会话（旧版兼容接口；Android 当前使用 PAT）。 |
 | `POST /v1/auth/github/poll` | 会话 ID | 按会话轮询并一次性完成配对、认领或 MCP 登录。 |
 | `POST /v1/pair` | 无 | 已退役，恒返回 `410 github_login_required`。 |
 | `POST /v1/context` | `deviceToken` | 校验并覆盖一类最新快照。 |
@@ -36,10 +37,27 @@ MCP 令牌可排队有限手机动作，但实际执行始终由 Android 本地�
 
 每设备最多一个待处理动作；两分钟后过期。参数和结果以 JSON 临时存储在 D1：未处理参数会在手机下一次轮询、后续请求或五分钟 Cron 清理时删除；MCP 一次性读取终态结果后立即删除该行。未消费的结果正文在完成约 10–15 分钟后清除，终态/过期行在 24 小时后清理。短信正文和屏幕文字会经过此 Worker 队列。
 
-## GitHub Device Flow 登录
+## Android App：GitHub PAT 验证
+
+App 将输入框内容以 HTTPS 提交给当前 Worker；Worker 使用它调用 GitHub `GET /user`，将返回的数值账号 ID 绑定到新设备，或在认领/MCP 模式下与设备当前绑定账号比对。PAT 不会保存到 D1 或授权响应，App 在提交时清空输入框。建议创建仅含 `read:user` 的 classic PAT，并只向你信任的 Worker 地址提交。
+
+```http
+POST /v1/auth/github/pat
+Authorization: Bearer <existing-deviceToken>  # claim/mcp 模式
+Content-Type: application/json
+```
+
+```json
+{"mode":"pair","githubPat":"<GitHub PAT>","pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
+```
+
+已绑定设备签发 MCP token 时，提交 `{"mode":"mcp","githubPat":"<GitHub PAT>","deviceId":"<device UUID>"}`，并在认证头中提供该设备当前的写令牌。旧版设备认领时提交 `{"mode":"claim","githubPat":"<GitHub PAT>"}`，认证头使用旧设备令牌；成功后该令牌立即轮换。该接口仅用于 Android 端 PAT 验证；Remote MCP OAuth 保持独立。
+
+## GitHub Device Flow 登录（兼容接口）
 
 ```http
 POST /v1/auth/github/device
+Authorization: Bearer <existing-deviceToken>  # claim/mcp 模式
 Content-Type: application/json
 ```
 
@@ -47,7 +65,7 @@ Content-Type: application/json
 {"mode":"pair","pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
 ```
 
-已绑定设备单独申请 MCP token：`{"mode":"mcp","deviceId":"<device UUID>"}`。旧版设备可用其现有设备令牌提交 `{"mode":"claim"}`，并在 GitHub 验证后认领；成功时旧写令牌立即失效并返回轮换后的 `deviceToken`。
+已绑定设备单独申请 MCP token：提交 `{"mode":"mcp","deviceId":"<device UUID>"}`，并在认证头中提供该设备当前写令牌。旧版设备可用其现有设备令牌提交 `{"mode":"claim"}`，并在 GitHub 验证后认领；成功时旧写令牌立即失效并返回轮换后的 `deviceToken`。该 Device Flow 仅为旧版兼容接口；Android 当前使用 PAT。
 
 启动响应 `201` 包含 `sessionId`、`userCode`、`verificationUri`、`expiresIn`、`intervalSeconds` 和 `purpose`。用户在 GitHub 输入验证码后，App 按返回间隔提交 `POST /v1/auth/github/poll`，body 为 `{"sessionId":"<UUID>"}`。授权成功后会话只可消费一次：配对返回 `deviceId` 和 `deviceToken`；MCP 登录返回有效 30 天的 `mcpToken` 与 `expiresAt`。MCP token 丢失或过期后可重新登录；新签发 token 会撤销同设备的旧 MCP token。
 
@@ -130,7 +148,7 @@ Content-Type: application/json
 | `410` | `github_login_required` / `github_session_expired` | 旧配对 API 已退役，或 Device Flow 会话已过期/消费。 |
 | `429` | `rate_limited` / `poll_too_soon` | 登录启动按 IP 限流，或未到 GitHub 要求的轮询间隔。 |
 | `405` | `method_not_allowed` | 方法错误；`Allow` header 列出接受的方法。 |
-| `503` | `github_auth_not_configured` / `github_device_flow_disabled` / `webhook_not_configured` / `database_unavailable` | 缺少 GitHub OAuth/allowlist 配置、GitHub 未启用 Device Flow，或数据库不可用。 |
+| `503` | `github_auth_not_configured` / `github_device_flow_disabled` / `webhook_not_configured` / `database_unavailable` | 缺少 GitHub OAuth Client ID、配对密钥或 Webhook 配置，GitHub 未启用 Device Flow，或数据库不可用。 |
 | `500` | `internal_error` | 未分类服务端错误；不会回显请求内容和密钥。 |
 
 失败的 Webhook MCP 调用会返回通用文本及状态码，不返回上游正文、URL 或 query token。

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { authenticate, authenticateDeviceForRevocation, consumeActionResult, getAction, getContext, getWebhook, listContext, listWebhookDeliveries, nextAction, toPublicContext, touchDevice } from "./db.js";
 import { resultWithinLimit, validateActionRequest, validateActionResult, type DeviceAction } from "./actions.js";
 import { decryptWebhookConfig, encryptWebhookConfig, signWebhookBody } from "./security.js";
-import { handleGitHubAuthPoll, handleGitHubAuthStart, handleLegacyPairEndpoint } from "./github-auth.js";
+import { handleGitHubAuthPoll, handleGitHubAuthStart, handleGitHubPatAuth, handleLegacyPairEndpoint } from "./github-auth.js";
 import { handleOAuthAuthorize, handleOAuthDeviceApprove, handleOAuthPoll, handleOAuthRegistration, handleOAuthToken, oauthMetadata, resourceMetadata } from "./oauth.js";
 import { isContextCategory, validateContextInput, validateWebhookConfiguration, validateWebhookMessage } from "./validation.js";
 import { CONTEXT_CATEGORIES, type ContextCategory, type Env } from "./types.js";
@@ -494,6 +494,10 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleGitHubAuthStart(request, env);
   }
+  if (url.pathname === "/v1/auth/github/pat") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleGitHubPatAuth(request, env);
+  }
   if (url.pathname === "/v1/auth/github/poll") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleGitHubAuthPoll(request, env);
@@ -505,7 +509,7 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
   if (url.pathname === "/mcp") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     if (!mcpOriginAllowed(request, env)) return json({ error: "forbidden_origin" }, 403);
-    const device = await authenticate(request, env, "read", `${url.origin}/mcp`);
+    const device = await authenticate(request, env, "oauth-mcp", `${url.origin}/mcp`);
     if (!device) return json({ error: "unauthorized" }, 401, { "www-authenticate": `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource"` });
     await touchDevice(env, device.id);
     return handleMcp(request, env, device);

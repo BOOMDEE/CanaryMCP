@@ -11,7 +11,9 @@ const BASE = "https://canarymcp.test";
 const RESOURCE = `${BASE}/mcp`;
 const REDIRECT = "https://client.example/callback";
 const GITHUB_ID = "424242";
+const OTHER_GITHUB_ID = "987654321";
 const WRITE_TOKEN = "w".repeat(40);
+const OTHER_WRITE_TOKEN = "x".repeat(40);
 const LEGACY_TOKEN = "l".repeat(40);
 const migrations = [
   "migrations/0001_initial.sql",
@@ -22,9 +24,10 @@ const migrations = [
   "migrations/0006_oauth_resource_device_approval.sql",
   "migrations/0007_oauth_token_tracking.sql",
   "migrations/0008_oauth_abuse_limits.sql",
+  "migrations/0009_oauth_codes_github_user.sql",
 ];
 
-type ProviderState = { tokenCalls: number; deviceCalls: number; accessToken: string; redirectModes: string[] };
+type ProviderState = { tokenCalls: number; deviceCalls: number; accessToken: string; githubUserId: string; redirectModes: string[] };
 let db: D1Database;
 let env: Env;
 let provider: ProviderState;
@@ -100,7 +103,7 @@ async function allowNextPoll(sessionId: string) {
 
 beforeAll(async () => {
   originalFetch = globalThis.fetch;
-  provider = { tokenCalls: 0, deviceCalls: 0, accessToken: "github-access-token", redirectModes: [] };
+  provider = { tokenCalls: 0, deviceCalls: 0, accessToken: "github-access-token", githubUserId: GITHUB_ID, redirectModes: [] };
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (["https://github.com/login/device/code", "https://github.com/login/oauth/access_token", "https://api.github.com/user"].includes(url)) provider.redirectModes.push(String(init?.redirect));
@@ -114,7 +117,7 @@ beforeAll(async () => {
     }
     if (url === "https://api.github.com/user") {
       expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${provider.accessToken}`);
-      return new Response(JSON.stringify({ id: Number(GITHUB_ID), login: "local-owner" }), { status: 200 });
+      return new Response(JSON.stringify({ id: Number(provider.githubUserId), login: provider.githubUserId === GITHUB_ID ? "local-owner" : "another-user" }), { status: 200 });
     }
     return originalFetch(input, init);
   }) as typeof globalThis.fetch;
@@ -123,16 +126,18 @@ beforeAll(async () => {
   for (const file of migrations) {
     const sql = await readFile(file, "utf8");
     (db as unknown as LocalD1).exec(sql);
-    const expectedTable = file.includes("0001") ? "devices" : file.includes("0002") ? "device_webhooks" : file.includes("0003") ? "device_action_requests" : file.includes("0004") ? "github_auth_sessions" : file.includes("0005") ? "oauth_clients" : file.includes("0006") ? "oauth_sessions" : file.includes("0007") ? "device_mcp_tokens" : "oauth_rate_limits";
+    const expectedTable = file.includes("0001") ? "devices" : file.includes("0002") ? "device_webhooks" : file.includes("0003") ? "device_action_requests" : file.includes("0004") ? "github_auth_sessions" : file.includes("0005") ? "oauth_clients" : file.includes("0006") ? "oauth_sessions" : file.includes("0007") ? "device_mcp_tokens" : file.includes("0009") ? "oauth_codes" : "oauth_rate_limits";
     const table = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1").bind(expectedTable).first<{ name: string }>();
     expect(table?.name).toBeTruthy();
   }
-  env = { DB: db, PAIRING_SECRET: "local-only-pairing-secret", GITHUB_OAUTH_CLIENT_ID: "local-github-client", GITHUB_ALLOWED_USER_ID: GITHUB_ID };
+  env = { DB: db, PAIRING_SECRET: "x".repeat(32), GITHUB_OAUTH_CLIENT_ID: "local-github-client" };
   const writeHash = await sha256Base64Url(WRITE_TOKEN);
   const legacyHash = await sha256Base64Url(LEGACY_TOKEN);
   const now = new Date().toISOString();
   await db.prepare("INSERT INTO devices (id, label, write_token_hash, read_token_hash, created_at, last_seen_at, github_user_id, github_login) VALUES (?1,?2,?3,?4,?5,?5,?6,?7)").bind("device-1", "Integration phone", writeHash, legacyHash, now, GITHUB_ID, "local-owner").run();
   await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at) VALUES (?1,?2,?3,?4,?5)").bind(legacyHash, "device-1", GITHUB_ID, now, new Date(Date.now() + 86400000).toISOString()).run();
+  const otherWriteHash = await sha256Base64Url(OTHER_WRITE_TOKEN);
+  await db.prepare("INSERT INTO devices (id, label, write_token_hash, read_token_hash, created_at, last_seen_at, github_user_id, github_login) VALUES (?1,?2,?3,?4,?5,?5,?6,?7)").bind("device-2", "Other account phone", otherWriteHash, await sha256Base64Url("other-legacy-token"), now, OTHER_GITHUB_ID, "another-user").run();
 });
 
 afterAll(async () => {
@@ -189,18 +194,75 @@ describe("OAuth against isolated Miniflare D1", () => {
     expect(mcp.status).toBe(200);
     expect(await mcp.text()).toContain("CanaryMCP");
 
+    const toolCall = await request("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "get_device_status", arguments: {} } }),
+    });
+    expect(toolCall.status).toBe(200);
+    expect(await body(toolCall)).toMatchObject({ result: { structuredContent: { device: "Integration phone" } } });
+
     const codeCount = await db.prepare("SELECT COUNT(*) AS count FROM oauth_codes").first<{ count: number }>();
     const oauthToken = await db.prepare("SELECT resource, oauth_issued FROM device_mcp_tokens WHERE token_hash = ?1").bind(await sha256Base64Url(token.access_token)).first<{ resource: string; oauth_issued: number }>();
     expect(codeCount?.count).toBe(0);
     expect(oauthToken).toEqual({ resource: RESOURCE, oauth_issued: 1 });
   });
 
-  it("preserves legacy NULL-resource tokens while rejecting a resource-bound token on another resource", async () => {
+  it("issues a Remote MCP token for another GitHub account on that account's own device", async () => {
+    const previousUserId = provider.githubUserId;
+    provider.githubUserId = OTHER_GITHUB_ID;
+    try {
+      const flow = await makeAuthorization();
+      const approved = await request("/oauth/device-approve", {
+        method: "POST",
+        headers: { authorization: `Bearer ${OTHER_WRITE_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: flow.sessionId }),
+      });
+      expect(approved.status).toBe(200);
+      await allowNextPoll(flow.sessionId);
+      const poll = await body(await request("/oauth/poll", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }),
+      }));
+      const code = new URL(poll.redirect).searchParams.get("code")!;
+      const response = await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code, code_verifier: flow.verifier, resource: RESOURCE }));
+      expect(response.status).toBe(200);
+      const token = await body(response);
+      const stored = await db.prepare("SELECT device_id, github_user_id FROM device_mcp_tokens WHERE token_hash = ?1").bind(await sha256Base64Url(token.access_token)).first<{ device_id: string; github_user_id: string }>();
+      expect(stored).toEqual({ device_id: "device-2", github_user_id: OTHER_GITHUB_ID });
+    } finally {
+      provider.githubUserId = previousUserId;
+    }
+  });
+
+  it("rejects a GitHub OAuth identity that differs from the phone-approved device owner", async () => {
+    const previousUserId = provider.githubUserId;
+    provider.githubUserId = GITHUB_ID;
+    try {
+      const flow = await makeAuthorization();
+      const approved = await request("/oauth/device-approve", {
+        method: "POST",
+        headers: { authorization: `Bearer ${OTHER_WRITE_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: flow.sessionId }),
+      });
+      expect(approved.status).toBe(200);
+      await allowNextPoll(flow.sessionId);
+      const response = await request("/oauth/poll", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }),
+      });
+      expect(response.status).toBe(403);
+      expect(await body(response)).toEqual({ error: "github_device_identity_mismatch" });
+    } finally {
+      provider.githubUserId = previousUserId;
+    }
+  });
+
+  it("rejects legacy non-OAuth tokens and rejects an OAuth token on another resource", async () => {
     const legacy = await request("/mcp", {
       method: "POST", headers: { authorization: `Bearer ${LEGACY_TOKEN}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "legacy", version: "1" } } }),
     });
-    expect(legacy.status).toBe(200);
+    expect(legacy.status).toBe(401);
+    expect(legacy.headers.get("www-authenticate")).toContain("oauth-protected-resource");
     const flow = await makeAuthorization();
     await request("/oauth/device-approve", { method: "POST", headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
     await allowNextPoll(flow.sessionId);
@@ -212,9 +274,54 @@ describe("OAuth against isolated Miniflare D1", () => {
     expect(await db.prepare("SELECT oauth_issued FROM device_mcp_tokens WHERE token_hash = ?1").bind(await sha256Base64Url(LEGACY_TOKEN)).first<{ oauth_issued: number }>()).toEqual({ oauth_issued: 0 });
   });
 
-  it("enforces browser Origin allowlist without affecting originless legacy clients", async () => {
+  it("rejects missing, forged, write, and legacy bearer tokens for protected tools/call", async () => {
+    const call = JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "request_screen_read", arguments: {} } });
+    const before = await db.prepare("SELECT COUNT(*) AS count FROM device_action_requests").first<{ count: number }>();
+    for (const token of [undefined, "f".repeat(40), WRITE_TOKEN, LEGACY_TOKEN]) {
+      const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+      if (token) headers.authorization = `Bearer ${token}`;
+      const response = await request("/mcp", { method: "POST", headers, body: call });
+      expect(response.status).toBe(401);
+      expect(response.headers.get("www-authenticate")).toContain("oauth-protected-resource");
+    }
+    const after = await db.prepare("SELECT COUNT(*) AS count FROM device_action_requests").first<{ count: number }>();
+    expect(after).toEqual(before);
+  });
+
+  it("rejects expired, wrong-resource, unbound, and wrong-owner OAuth tokens", async () => {
+    const cases = [
+      { token: "e".repeat(40), expires: new Date(Date.now() - 1000).toISOString(), resource: RESOURCE, owner: GITHUB_ID },
+      { token: "r".repeat(40), expires: new Date(Date.now() + 60000).toISOString(), resource: `${BASE}/other`, owner: GITHUB_ID },
+      { token: "n".repeat(40), expires: new Date(Date.now() + 60000).toISOString(), resource: null, owner: GITHUB_ID },
+      { token: "o".repeat(40), expires: new Date(Date.now() + 60000).toISOString(), resource: RESOURCE, owner: OTHER_GITHUB_ID },
+    ];
+    for (const item of cases) {
+      await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued) VALUES (?1,?2,?3,?4,?5,?6,1)")
+        .bind(await sha256Base64Url(item.token), "device-1", item.owner, new Date().toISOString(), item.expires, item.resource).run();
+      const response = await request("/mcp", { method: "POST", headers: { authorization: `Bearer ${item.token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "get_device_status", arguments: {} } }) });
+      expect(response.status).toBe(401);
+    }
+  });
+
+  it("preserves Android write API and legacy /v1 read API behavior", async () => {
+    const capturedAt = new Date().toISOString();
+    const write = await request("/v1/context", { method: "POST", headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ category: "battery", capturedAt, payload: { percent: 80, charging: true, status: "charging", capturedAt } }) });
+    expect(write.status).toBe(202);
+    const read = await request("/v1/context", { headers: { authorization: `Bearer ${LEGACY_TOKEN}` } });
+    expect(read.status).toBe(200);
+    expect(await body(read)).toMatchObject({ snapshots: [{ category: "battery", payload: { percent: 80 } }] });
+    const actions = await request("/v1/device/actions/next", { headers: { authorization: `Bearer ${WRITE_TOKEN}` } });
+    expect(actions.status).toBe(200);
+    expect(await body(actions)).toEqual({ request: null });
+    const pairing = await request("/v1/pair", { method: "POST" });
+    expect(pairing.status).toBe(410);
+  });
+
+  it("enforces browser Origin allowlist independently of OAuth authentication", async () => {
     const init = JSON.stringify({ jsonrpc: "2.0", id: 4, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "origin-test", version: "1" } } });
-    const headers = { authorization: `Bearer ${LEGACY_TOKEN}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const oauthToken = "z".repeat(40);
+    await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued) VALUES (?1,?2,?3,?4,?5,?6,1)").bind(await sha256Base64Url(oauthToken), "device-1", GITHUB_ID, new Date().toISOString(), new Date(Date.now() + 60000).toISOString(), RESOURCE).run();
+    const headers = { authorization: `Bearer ${oauthToken}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
     const denied = await request("/mcp", { method: "POST", headers: { ...headers, origin: "https://evil.example" }, body: init });
     expect(denied.status).toBe(403);
     expect(await body(denied)).toEqual({ error: "forbidden_origin" });
@@ -224,6 +331,8 @@ describe("OAuth against isolated Miniflare D1", () => {
     expect(chatgpt.status).toBe(200);
     const originless = await request("/mcp", { method: "POST", headers, body: init });
     expect(originless.status).toBe(200);
+    const legacy = await request("/mcp", { method: "POST", headers: { ...headers, authorization: `Bearer ${LEGACY_TOKEN}`, origin: "https://chatgpt.com" }, body: init });
+    expect(legacy.status).toBe(401);
     env.MCP_ALLOWED_ORIGINS = "https://trusted.example";
     const configured = await request("/mcp", { method: "POST", headers: { ...headers, origin: "https://trusted.example" }, body: init });
     expect(configured.status).toBe(200);

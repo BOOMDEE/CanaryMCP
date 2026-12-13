@@ -4,12 +4,13 @@ Worker JSON endpoints return `Cache-Control: no-store, private` and `X-Content-T
 
 ## Authentication and scopes
 
-New-device pairing requires both `PAIRING_SECRET` and GitHub Device Flow. The Worker accepts only the configured numeric `GITHUB_ALLOWED_USER_ID`; OAuth requests only `read:user`, and the GitHub access token is briefly used inside the Worker for identity verification and is neither returned nor stored. Pairing returns a one-time `deviceToken` for device upload/management. MCP access is not enabled by pairing: the app must start a separate GitHub login for that device to receive an `mcpToken` valid for 30 days. Each new login rotates the device's only active MCP token. D1 stores only SHA-256 hashes of CanaryMCP tokens; Android encrypts plaintext tokens with Keystore.
+The Android app verifies GitHub by submitting a pasted PAT; new-device pairing also requires `PAIRING_SECRET`. The Worker gets the numeric account ID from GitHub `/user` and binds it to that device; there is no global user allowlist. The PAT is not written to D1 or returned to the app/MCP. Prefer a token with only `read:user` and submit it only to a Worker you trust. Pairing returns a one-time `deviceToken` for device upload/management. MCP access is not enabled by pairing: the app must separately submit a PAT and the current device write token to receive a 30-day `mcpToken`; the PAT account must match the device owner. D1 stores only SHA-256 hashes of CanaryMCP tokens; Android encrypts plaintext tokens with Keystore. Remote MCP OAuth issues an MCP token for a phone-approved device only when its GitHub identity matches the device owner.
 
 | Endpoint | Credential | Scope |
 | --- | --- | --- |
 | `GET /health` | None | Health and database availability. |
-| `POST /v1/auth/github/device` | Pair mode: pairing secret; claim mode: old device token; MCP mode: linked device ID | Start a GitHub Device Flow session. |
+| `POST /v1/auth/github/pat` | Pair: pairing secret; claim: old device token; MCP: current device write token and device ID | Verify a one-time PAT and complete pairing, claiming, or MCP token issuance. |
+| `POST /v1/auth/github/device` | Pair mode: pairing secret; claim mode: old device token; MCP mode: current device write token and linked device ID | Start a GitHub Device Flow session (legacy compatibility endpoint; Android currently uses PAT). |
 | `POST /v1/auth/github/poll` | Session ID | Poll and complete one pairing, claim, or MCP login. |
 | `POST /v1/pair` | None | Retired; always returns `410 github_login_required`. |
 | `POST /v1/context` | `deviceToken` | Validate and replace one latest snapshot. |
@@ -30,10 +31,27 @@ The MCP token can enqueue bounded phone actions, but Android's local toggles, sy
 
 Each device can have at most one pending action; requests expire after two minutes. D1 temporarily stores JSON arguments/results: unhandled arguments are cleared on the next phone poll, a later request, or the five-minute Cron cleanup. MCP atomically consumes a terminal result once, deleting its row. Unconsumed result bodies are cleared about 10–15 minutes after completion; terminal/expired rows are removed after 24 hours. SMS bodies and screen text pass through this Worker queue.
 
-## GitHub Device Flow
+## Android app: GitHub PAT verification
+
+The app sends the entered PAT over HTTPS to the configured Worker. The Worker uses it for GitHub `GET /user` and binds the returned numeric ID to a new device, or checks that it matches the existing device owner for claim/MCP mode. The PAT is not persisted in D1 or included in the authorization response; the app clears the input when submitting. Prefer a classic PAT with only `read:user`, and submit it only to a Worker you trust.
+
+```http
+POST /v1/auth/github/pat
+Authorization: Bearer <existing-deviceToken>  # claim/mcp mode
+Content-Type: application/json
+```
+
+```json
+{"mode":"pair","githubPat":"<GitHub PAT>","pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
+```
+
+To issue an MCP token for a linked device, send `{"mode":"mcp","githubPat":"<GitHub PAT>","deviceId":"<device UUID>"}` with that device's current write token in the authorization header. To claim a legacy device, send `{"mode":"claim","githubPat":"<GitHub PAT>"}` with its old device token; success rotates that token immediately. This endpoint is for Android PAT verification only; Remote MCP OAuth remains separate.
+
+## GitHub Device Flow (compatibility endpoint)
 
 ```http
 POST /v1/auth/github/device
+Authorization: Bearer <existing-deviceToken>  # claim/mcp mode
 Content-Type: application/json
 ```
 
@@ -41,7 +59,7 @@ Content-Type: application/json
 {"mode":"pair","pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
 ```
 
-For separate MCP access, a linked device starts `{"mode":"mcp","deviceId":"<device UUID>"}`. A legacy app can claim its old device with `{"mode":"claim"}` and its existing device token; after GitHub verification, the old write token is immediately rotated.
+For separate MCP access, a linked device starts `{"mode":"mcp","deviceId":"<device UUID>"}` with its current device write token in the authorization header. A legacy app can claim its old device with `{"mode":"claim"}` and its existing device token; after GitHub verification, the old write token is immediately rotated. This Device Flow is a legacy compatibility endpoint; Android currently uses PAT.
 
 The `201` start response contains `sessionId`, `userCode`, `verificationUri`, `expiresIn`, `intervalSeconds`, and `purpose`. After the user enters the code on GitHub, the app polls `POST /v1/auth/github/poll` with `{"sessionId":"<UUID>"}` at the supplied interval. The completed session can be consumed only once: pairing returns `deviceId` and `deviceToken`; MCP login returns a 30-day `mcpToken` and `expiresAt`. A lost or expired MCP token can be reissued by signing in again, which revokes the previous MCP token for that device.
 
@@ -121,7 +139,7 @@ The response contains `{ok, configured, enabled, updatedAt}` only; it never retu
 | `410` | `github_login_required`, `github_session_expired` | Legacy pairing is retired, or the Device Flow session expired/was consumed. |
 | `429` | `rate_limited`, `poll_too_soon` | Login starts are rate limited by IP, or the GitHub polling interval has not elapsed. |
 | `405` | `method_not_allowed` | Unsupported method; `Allow` lists accepted methods. |
-| `503` | `github_auth_not_configured`, `github_device_flow_disabled`, `webhook_not_configured`, `database_unavailable` | GitHub OAuth/allowlist configuration is missing, Device Flow is disabled in GitHub, or the database is unavailable. |
+| `503` | `github_auth_not_configured`, `github_device_flow_disabled`, `webhook_not_configured`, `database_unavailable` | GitHub OAuth Client ID, pairing secret, or webhook configuration is missing; Device Flow is disabled in GitHub; or the database is unavailable. |
 | `500` | `internal_error` | Unclassified error; request body and secrets are not echoed. |
 
 Webhook MCP failures return a generic message and status only. Upstream response bodies, URLs, and query credentials are not returned.

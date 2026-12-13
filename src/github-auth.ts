@@ -74,17 +74,15 @@ function validUuid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
 }
 
-function configuredOwnerId(env: Env): string | null {
-  const value = env.GITHUB_ALLOWED_USER_ID?.trim();
-  return value && /^[1-9][0-9]{0,19}$/u.test(value) ? value : null;
-}
-
 function authConfigured(env: Env): boolean {
   return Boolean(
     env.GITHUB_OAUTH_CLIENT_ID?.trim() &&
-    configuredOwnerId(env) &&
     env.PAIRING_SECRET && env.PAIRING_SECRET.length >= 32,
   );
+}
+
+function patAuthConfigured(env: Env): boolean {
+  return Boolean(env.PAIRING_SECRET && env.PAIRING_SECRET.length >= 32);
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -253,6 +251,36 @@ async function verifyGitHubProfile(accessToken: string): Promise<GitHubProfile |
   }
 }
 
+type GitHubPatVerification =
+  | { kind: "verified"; profile: GitHubProfile }
+  | { kind: "invalid" }
+  | { kind: "unavailable" };
+
+async function verifyGitHubPat(accessToken: string): Promise<GitHubPatVerification> {
+  try {
+    const response = await fetch(GITHUB_USER_URL, {
+      method: "GET",
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${accessToken}`,
+        "user-agent": "CanaryMCP",
+        "x-github-api-version": "2022-11-28",
+      },
+      redirect: "manual",
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (response.status === 401 || response.status === 403) return { kind: "invalid" };
+    if (!response.ok) return { kind: "unavailable" };
+    const data: unknown = await response.json();
+    if (!isObject(data) || !Number.isSafeInteger(data.id) || Number(data.id) <= 0 || typeof data.login !== "string" || !/^[A-Za-z0-9-]{1,39}$/u.test(data.login)) {
+      return { kind: "unavailable" };
+    }
+    return { kind: "verified", profile: { id: Number(data.id), login: data.login } };
+  } catch {
+    return { kind: "unavailable" };
+  }
+}
+
 function providerErrorResponse(error: unknown): Response {
   const code = error instanceof Error ? error.message : "";
   if (code === "github_device_flow_disabled") return json({ error: code }, 503);
@@ -294,10 +322,12 @@ async function createGitHubSession(request: Request, env: Env): Promise<Response
     deviceId = existing.id;
   } else if (input.mode === "mcp") {
     if (!onlyKeys(input, ["mode", "deviceId"]) || !validUuid(input.deviceId)) return json({ error: "invalid_request" }, 400);
-    const ownerId = configuredOwnerId(env)!;
+    const authorization = request.headers.get("authorization")?.match(/^Bearer\s+([A-Za-z0-9_-]{32,128})$/u);
+    if (!authorization) return json({ error: "unauthorized" }, 401);
+    const tokenHash = await sha256Base64Url(authorization[1]!);
     const device = await env.DB.prepare(
-      "SELECT id FROM devices WHERE id = ?1 AND github_user_id = ?2",
-    ).bind(input.deviceId, ownerId).first<{ id: string }>();
+      "SELECT id FROM devices WHERE id = ?1 AND github_user_id IS NOT NULL AND write_token_hash = ?2",
+    ).bind(input.deviceId, tokenHash).first<{ id: string }>();
     if (!device) return json({ error: "device_not_found" }, 404);
     purpose = "mcp";
     deviceId = device.id;
@@ -342,13 +372,13 @@ async function createGitHubSession(request: Request, env: Env): Promise<Response
 }
 
 async function completeAuthorization(env: Env, session: GitHubAuthSession, profile: GitHubProfile): Promise<Response> {
-  const ownerId = configuredOwnerId(env)!;
+  const githubUserId = String(profile.id);
   const sessionId = session.id;
   const now = new Date();
   const nowText = now.toISOString();
-  if (String(profile.id) !== ownerId) {
+  if (!/^[1-9][0-9]{0,19}$/u.test(githubUserId)) {
     await deleteSession(env, sessionId);
-    return json({ error: "github_account_not_allowed" }, 403);
+    return json({ error: "github_identity_unavailable" }, 502);
   }
 
   if (session.purpose === "pair") {
@@ -368,7 +398,7 @@ async function completeAuthorization(env: Env, session: GitHubAuthSession, profi
         `INSERT INTO devices (id, label, write_token_hash, read_token_hash, created_at, last_seen_at, github_user_id, github_login)
          SELECT ?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7
          WHERE EXISTS (SELECT 1 FROM github_auth_sessions WHERE id = ?8 AND purpose = 'pair' AND expires_at > ?5)`,
-      ).bind(deviceId, label, writeTokenHash, unusedLegacyReadHash, nowText, ownerId, profile.login, sessionId),
+      ).bind(deviceId, label, writeTokenHash, unusedLegacyReadHash, nowText, githubUserId, profile.login, sessionId),
       env.DB.prepare(
         "DELETE FROM github_auth_sessions WHERE id = ?1 AND EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND write_token_hash = ?3)",
       ).bind(sessionId, deviceId, writeTokenHash),
@@ -379,7 +409,7 @@ async function completeAuthorization(env: Env, session: GitHubAuthSession, profi
       purpose: "pair",
       deviceId,
       deviceToken,
-      githubUser: { id: ownerId, login: profile.login },
+      githubUser: { id: githubUserId, login: profile.login },
       mcpUrl: "/mcp",
     }, 201);
   }
@@ -397,10 +427,10 @@ async function completeAuthorization(env: Env, session: GitHubAuthSession, profi
         `UPDATE devices SET github_user_id = ?1, github_login = ?2, write_token_hash = ?3
          WHERE id = ?4 AND github_user_id IS NULL
            AND EXISTS (SELECT 1 FROM github_auth_sessions WHERE id = ?5 AND purpose = 'claim' AND expires_at > ?6)`,
-      ).bind(ownerId, profile.login, deviceTokenHash, session.device_id, sessionId, nowText),
+      ).bind(githubUserId, profile.login, deviceTokenHash, session.device_id, sessionId, nowText),
       env.DB.prepare(
         "DELETE FROM github_auth_sessions WHERE id = ?1 AND EXISTS (SELECT 1 FROM devices WHERE id = ?2 AND github_user_id = ?3 AND write_token_hash = ?4)",
-      ).bind(sessionId, session.device_id, ownerId, deviceTokenHash),
+      ).bind(sessionId, session.device_id, githubUserId, deviceTokenHash),
     ]);
     if (!results[0]?.meta.changes) {
       const stillExists = await env.DB.prepare("SELECT id FROM github_auth_sessions WHERE id = ?1").bind(sessionId).first<{ id: string }>();
@@ -413,13 +443,13 @@ async function completeAuthorization(env: Env, session: GitHubAuthSession, profi
       purpose: "claim",
       deviceId: session.device_id,
       deviceToken,
-      githubUser: { id: ownerId, login: profile.login },
+      githubUser: { id: githubUserId, login: profile.login },
     });
   }
 
   const device = await env.DB.prepare(
     "SELECT id FROM devices WHERE id = ?1 AND github_user_id = ?2",
-  ).bind(session.device_id, ownerId).first<{ id: string }>();
+  ).bind(session.device_id, githubUserId).first<{ id: string }>();
   if (!device) {
     await deleteSession(env, sessionId);
     return json({ error: "device_identity_mismatch" }, 403);
@@ -436,7 +466,7 @@ async function completeAuthorization(env: Env, session: GitHubAuthSession, profi
       `INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at)
        SELECT ?1, ?2, ?3, ?4, ?5
        WHERE EXISTS (SELECT 1 FROM github_auth_sessions WHERE id = ?6 AND purpose = 'mcp' AND expires_at > ?4)`,
-    ).bind(tokenHash, session.device_id, ownerId, nowText, expiresAt, sessionId),
+    ).bind(tokenHash, session.device_id, githubUserId, nowText, expiresAt, sessionId),
     env.DB.prepare(
       "DELETE FROM github_auth_sessions WHERE id = ?1 AND EXISTS (SELECT 1 FROM device_mcp_tokens WHERE token_hash = ?2)",
     ).bind(sessionId, tokenHash),
@@ -447,8 +477,107 @@ async function completeAuthorization(env: Env, session: GitHubAuthSession, profi
     purpose: "mcp",
     mcpToken,
     expiresAt,
-    githubUser: { id: ownerId, login: profile.login },
+    githubUser: { id: githubUserId, login: profile.login },
   }, 201);
+}
+
+async function completePatAuthorization(
+  env: Env,
+  purpose: GitHubAuthSession["purpose"],
+  deviceId: string | null,
+  deviceLabel: string | null,
+  profile: GitHubProfile,
+): Promise<Response> {
+  const sessionId = crypto.randomUUID();
+  const now = new Date();
+  const nowText = now.toISOString();
+  const session: GitHubAuthSession = {
+    id: sessionId,
+    purpose,
+    device_code_encrypted: await encryptDeviceCode("pat-verified", env.PAIRING_SECRET, sessionId),
+    device_id: deviceId,
+    device_label: deviceLabel,
+    created_at: nowText,
+    expires_at: new Date(now.getTime() + 60_000).toISOString(),
+    next_poll_at: nowText,
+    interval_seconds: 1,
+  };
+  await env.DB.prepare(
+    `INSERT INTO github_auth_sessions (id, purpose, device_code_encrypted, device_id, device_label, created_at, expires_at, next_poll_at, interval_seconds)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+  ).bind(
+    session.id,
+    session.purpose,
+    session.device_code_encrypted,
+    session.device_id,
+    session.device_label,
+    session.created_at,
+    session.expires_at,
+    session.next_poll_at,
+    session.interval_seconds,
+  ).run();
+  try {
+    return await completeAuthorization(env, session, profile);
+  } finally {
+    await deleteSession(env, sessionId).catch(() => undefined);
+  }
+}
+
+async function authorizeWithGitHubPat(request: Request, env: Env): Promise<Response> {
+  if (!patAuthConfigured(env)) return json({ error: "github_auth_not_configured" }, 503);
+  if (!await applyStartRateLimit(request, env)) return json({ error: "rate_limited", retryAfterSeconds: IP_WINDOW_SECONDS }, 429);
+
+  let input: unknown;
+  try {
+    input = await readJsonBounded(request, 4 * 1024);
+  } catch (error) {
+    return json({ error: error instanceof Error && error.message === "body_too_large" ? "body_too_large" : "invalid_json" }, 400);
+  }
+  if (!isObject(input) || typeof input.mode !== "string") return json({ error: "invalid_request" }, 400);
+  const githubPat = input.githubPat;
+  if (typeof githubPat !== "string" || !/^[\x21-\x7e]{20,256}$/u.test(githubPat)) return json({ error: "invalid_request" }, 400);
+
+  let purpose: GitHubAuthSession["purpose"];
+  let deviceId: string | null = null;
+  let deviceLabel: string | null = null;
+  if (input.mode === "pair") {
+    if (!onlyKeys(input, ["mode", "githubPat", "pairingSecret", "label"]) || typeof input.pairingSecret !== "string" || input.pairingSecret.length > 512) return json({ error: "invalid_request" }, 400);
+    if (!await constantTimeSecretMatch(input.pairingSecret, env.PAIRING_SECRET)) return json({ error: "invalid_credentials" }, 401);
+    const label = typeof input.label === "string" ? input.label.trim() : "";
+    if (!label || label.length > 80 || /[\u0000-\u001f\u007f]/u.test(label)) return json({ error: "invalid_label" }, 400);
+    purpose = "pair";
+    deviceLabel = label;
+  } else if (input.mode === "claim") {
+    if (!onlyKeys(input, ["mode", "githubPat"])) return json({ error: "invalid_request" }, 400);
+    const authorization = request.headers.get("authorization")?.match(/^Bearer\s+([A-Za-z0-9_-]{32,128})$/u);
+    if (!authorization) return json({ error: "unauthorized" }, 401);
+    const tokenHash = await sha256Base64Url(authorization[1]!);
+    const existing = await env.DB.prepare(
+      "SELECT id, github_user_id FROM devices WHERE write_token_hash = ?1",
+    ).bind(tokenHash).first<{ id: string; github_user_id: string | null }>();
+    if (!existing) return json({ error: "unauthorized" }, 401);
+    if (existing.github_user_id !== null) return json({ error: "device_already_linked" }, 409);
+    purpose = "claim";
+    deviceId = existing.id;
+  } else if (input.mode === "mcp") {
+    if (!onlyKeys(input, ["mode", "githubPat", "deviceId"]) || !validUuid(input.deviceId)) return json({ error: "invalid_request" }, 400);
+    const authorization = request.headers.get("authorization")?.match(/^Bearer\s+([A-Za-z0-9_-]{32,128})$/u);
+    if (!authorization) return json({ error: "unauthorized" }, 401);
+    const tokenHash = await sha256Base64Url(authorization[1]!);
+    const device = await env.DB.prepare(
+      "SELECT id FROM devices WHERE id = ?1 AND github_user_id IS NOT NULL AND write_token_hash = ?2",
+    ).bind(input.deviceId, tokenHash).first<{ id: string }>();
+    if (!device) return json({ error: "device_not_found" }, 404);
+    purpose = "mcp";
+    deviceId = device.id;
+  } else {
+    return json({ error: "invalid_request" }, 400);
+  }
+
+  const verification = await verifyGitHubPat(githubPat);
+  if (verification.kind === "invalid") return json({ error: "github_pat_invalid" }, 401);
+  if (verification.kind === "unavailable") return json({ error: "github_identity_unavailable" }, 502);
+  return completePatAuthorization(env, purpose, deviceId, deviceLabel, verification.profile);
 }
 
 async function pollGitHubSession(request: Request, env: Env): Promise<Response> {
@@ -516,6 +645,10 @@ export async function handleGitHubAuthStart(request: Request, env: Env): Promise
 
 export async function handleGitHubAuthPoll(request: Request, env: Env): Promise<Response> {
   return pollGitHubSession(request, env);
+}
+
+export async function handleGitHubPatAuth(request: Request, env: Env): Promise<Response> {
+  return authorizeWithGitHubPat(request, env);
 }
 
 export async function handleLegacyPairEndpoint(): Promise<Response> {

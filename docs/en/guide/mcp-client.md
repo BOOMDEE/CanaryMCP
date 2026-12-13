@@ -1,6 +1,6 @@
 # MCP client
 
-CanaryMCP exposes a Streamable HTTP MCP endpoint at `https://<worker-domain>/mcp`. Authenticate with the **MCP token issued after a separate GitHub login in Android**, not the device-write token. MCP tokens last 30 days. It can read context and enqueue bounded phone actions; phone-side consent still controls execution.
+CanaryMCP exposes a Streamable HTTP MCP endpoint at `https://<worker-domain>/mcp`. Authenticate with the **MCP token issued after separate PAT verification in Android**, not the device-write token. The PAT must belong to the same GitHub account bound to the device. MCP tokens last 30 days. It can read context and enqueue bounded phone actions; phone-side consent still controls execution.
 
 ```json
 {
@@ -30,9 +30,9 @@ Client configuration formats vary; use the client’s own fields or UI. This is 
 
 ## Standard OAuth and migrations
 
-The ChatGPT OAuth flow uses GitHub Device Flow and binds the redirect URI, PKCE challenge, state, client, and approved device. OAuth re-authorization does **not** revoke a legacy token. The old token-rotation behavior applies only to native Android re-pairing or related native login operations.
+The ChatGPT OAuth flow uses GitHub Device Flow and binds the redirect URI, PKCE challenge, state, client, and approved device. The GitHub account used for OAuth must match the numeric ID bound to the phone-approved device; there is no global user allowlist, so each user can authorize their own devices. OAuth re-authorization does **not** revoke a legacy token. The old token-rotation behavior applies only to native Android re-pairing or related native login operations.
 
-Before production, apply every pending migration in order: `0005_standard_oauth.sql`, `0006_oauth_resource_device_approval.sql`, `0007_oauth_token_tracking.sql`, and `0008_oauth_abuse_limits.sql`. Migration 0008 adds atomic D1 limits for public registration, authorization starts, and polling, plus an IP hash on incomplete OAuth sessions. Deployment, external ChatGPT interoperability, and real-device authorization still require staging/production verification.
+Before production, apply every pending migration in order: `0005_standard_oauth.sql`, `0006_oauth_resource_device_approval.sql`, `0007_oauth_token_tracking.sql`, `0008_oauth_abuse_limits.sql`, and `0009_oauth_codes_github_user.sql`. Migration 0008 adds atomic D1 limits for public registration, authorization starts, and polling, plus an IP hash on incomplete OAuth sessions; migration 0009 binds authorization codes to the GitHub user ID. Any authorization code issued before migration 0009 that has not yet been exchanged will stop working; the user can restart authorization. Deployment, external ChatGPT interoperability, and real-device authorization still require staging/production verification.
 
 Dynamic OAuth clients record their last use during registration, authorization, and code exchange. The Worker Cron removes clients unused for 180 days when they have no unexpired authorization session or code, keeping the registration table bounded without interrupting an active flow. After that idle period, the client ID is no longer valid and the MCP client must register and authorize again; client IDs are not permanent. Clients created by older migrations have no `last_used_at` and are evaluated using `created_at`, avoiding a destructive migration conflict.
 

@@ -54,7 +54,6 @@ async function hasActiveSessionCapacity(env: Env, ipHash: string): Promise<boole
   const row = await statement.first<{ count: number }>();
   return row !== null && Number(row.count) < MAX_ACTIVE_SESSIONS_PER_IP;
 }
-function owner(env: Env) { const v = env.GITHUB_ALLOWED_USER_ID?.trim(); return v && /^[1-9][0-9]{0,19}$/u.test(v) ? v : null; }
 async function boundedJson(request: Request): Promise<unknown> { const n = Number(request.headers.get("content-length") ?? 0); if (n > MAX_BODY) throw new RangeError(); if (!request.body) throw new SyntaxError(); const reader = request.body.getReader(); const chunks: Uint8Array[] = []; let size = 0; for (;;) { const part = await reader.read(); if (part.done) break; size += part.value.byteLength; if (size > MAX_BODY) { await reader.cancel(); throw new RangeError(); } chunks.push(part.value); } const bytes = new Uint8Array(size); let at = 0; for (const c of chunks) { bytes.set(c, at); at += c.byteLength; } return JSON.parse(new TextDecoder().decode(bytes)); }
 
 async function encrypt(value: string, secret: string, id: string) { const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`canarymcp:oauth:v1:${secret}`)); const key = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt"]); const iv = crypto.getRandomValues(new Uint8Array(12)); const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(id) }, key, new TextEncoder().encode(value)); const bytes = new Uint8Array(iv.length + ciphertext.byteLength); bytes.set(iv); bytes.set(new Uint8Array(ciphertext), iv.length); return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, ""); }
@@ -96,7 +95,7 @@ export async function handleOAuthAuthorize(request: Request, env: Env) {
   const u = new URL(request.url); const clientId = u.searchParams.get("client_id"); const redirectUri = u.searchParams.get("redirect_uri"); const challenge = u.searchParams.get("code_challenge"); const state = u.searchParams.get("state"); const resource = u.searchParams.get("resource"); const base = new URL(request.url);
   if (!validClient(clientId) || !validRedirect(redirectUri) || u.searchParams.get("response_type") !== "code" || u.searchParams.get("code_challenge_method") !== "S256" || !validChallenge(challenge) || !state || state.length > 512 || !validResource(resource, base)) return json({ error: "invalid_request" }, 400);
   if (!await hasActiveSessionCapacity(env, ipHash)) return json({ error: "rate_limited", retryAfterSeconds: OAUTH_WINDOW_SECONDS }, 429);
-  const client = await env.DB.prepare("SELECT redirect_uris FROM oauth_clients WHERE client_id = ?1").bind(clientId).first<{ redirect_uris: string }>(); if (!client) return json({ error: "invalid_client" }, 400); let redirects: unknown; try { redirects = JSON.parse(client.redirect_uris); } catch { redirects = null; } if (!Array.isArray(redirects) || !redirects.includes(redirectUri)) return json({ error: "invalid_redirect_uri" }, 400); await env.DB.prepare("UPDATE oauth_clients SET last_used_at = ?1 WHERE client_id = ?2").bind(new Date().toISOString(), clientId).run(); if (!env.GITHUB_OAUTH_CLIENT_ID || !owner(env)) return json({ error: "oauth_not_configured" }, 503); return authorizePage(env, clientId, redirectUri, state, challenge, resource, ipHash);
+  const client = await env.DB.prepare("SELECT redirect_uris FROM oauth_clients WHERE client_id = ?1").bind(clientId).first<{ redirect_uris: string }>(); if (!client) return json({ error: "invalid_client" }, 400); let redirects: unknown; try { redirects = JSON.parse(client.redirect_uris); } catch { redirects = null; } if (!Array.isArray(redirects) || !redirects.includes(redirectUri)) return json({ error: "invalid_redirect_uri" }, 400); await env.DB.prepare("UPDATE oauth_clients SET last_used_at = ?1 WHERE client_id = ?2").bind(new Date().toISOString(), clientId).run(); if (!env.GITHUB_OAUTH_CLIENT_ID || !env.PAIRING_SECRET || env.PAIRING_SECRET.length < 32) return json({ error: "oauth_not_configured" }, 503); return authorizePage(env, clientId, redirectUri, state, challenge, resource, ipHash);
 }
 
 export async function handleOAuthDeviceApprove(request: Request, env: Env) {
@@ -117,11 +116,68 @@ export async function handleOAuthPoll(request: Request, env: Env) {
   const result = await tokenResponse.json().catch(() => null) as Record<string, unknown>;
   if (!object(result)) return json({ error: "github_provider_unavailable", retryAfterSeconds: session.interval_seconds }, 502);
   if (result.error === "authorization_pending") return json({ status: "pending", intervalSeconds: session.interval_seconds, retryAfterSeconds: session.interval_seconds }, 202); if (result.error === "slow_down") { const interval = Math.min(MAX_POLL_INTERVAL, Math.max(Number(session.interval_seconds) + 5, Number(result.interval) || 0)); const slowNow = new Date().toISOString(); await env.DB.prepare("UPDATE oauth_sessions SET interval_seconds = ?1, next_poll_at = CASE WHEN next_poll_at < strftime('%Y-%m-%dT%H:%M:%fZ', julianday(?2) + ?1 / 86400.0) THEN strftime('%Y-%m-%dT%H:%M:%fZ', julianday(?2) + ?1 / 86400.0) ELSE next_poll_at END WHERE id = ?3").bind(interval, slowNow, session.id).run(); return json({ status: "pending", intervalSeconds: interval, retryAfterSeconds: interval }, 202); } if (result.error) { await env.DB.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(session.id).run(); return json({ error: result.error === "access_denied" ? "access_denied" : "github_provider_unavailable" }, result.error === "access_denied" ? 403 : 502); } if (typeof result.access_token !== "string") return json({ error: "github_provider_unavailable" }, 502);
-  const profileResponse = await fetch(GITHUB_USER, { headers: { accept: "application/vnd.github+json", authorization: `Bearer ${result.access_token}`, "user-agent": "CanaryMCP" }, redirect: "manual" }); const profile = await profileResponse.json().catch(() => null) as Record<string, unknown>; if (!object(profile) || String(profile.id) !== owner(env)) { await env.DB.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(session.id).run(); return json({ error: "github_account_not_allowed" }, 403); }
-  const verifier = createBearerToken(); const hash = await sha256Base64Url(verifier); const codeExpires = new Date(Date.now() + 60_000).toISOString(); const issued = await env.DB.batch([env.DB.prepare("INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, resource, device_id, expires_at) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS (SELECT 1 FROM oauth_sessions WHERE id = ?8)").bind(hash, session.client_id, session.redirect_uri, session.code_challenge, session.resource, session.device_id, codeExpires, session.id), env.DB.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(session.id)]); if (!issued[0]?.meta?.changes) return json({ error: "invalid_session" }, 410);
-  const redirect = new URL(session.redirect_uri); redirect.searchParams.set("code", verifier); redirect.searchParams.set("state", session.state); return json({ redirect: redirect.toString() });
+  const profileResponse = await fetch(GITHUB_USER, { headers: { accept: "application/vnd.github+json", authorization: `Bearer ${result.access_token}`, "user-agent": "CanaryMCP" }, redirect: "manual" });
+  const profile = await profileResponse.json().catch(() => null) as Record<string, unknown>;
+  if (!object(profile) || !Number.isSafeInteger(profile.id) || Number(profile.id) <= 0 || typeof profile.login !== "string" || !/^[A-Za-z0-9-]{1,39}$/u.test(profile.login)) {
+    await env.DB.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(session.id).run();
+    return json({ error: "github_identity_unavailable" }, 502);
+  }
+  const githubUserId = String(profile.id);
+  const device = typeof session.device_id === "string"
+    ? await env.DB.prepare("SELECT github_user_id FROM devices WHERE id = ?1").bind(session.device_id).first<{ github_user_id: string | null }>()
+    : null;
+  if (!device?.github_user_id || device.github_user_id !== githubUserId) {
+    await env.DB.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(session.id).run();
+    return json({ error: "github_device_identity_mismatch" }, 403);
+  }
+  const verifier = createBearerToken();
+  const hash = await sha256Base64Url(verifier);
+  const codeExpires = new Date(Date.now() + 60_000).toISOString();
+  const issued = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, resource, device_id, expires_at, github_user_id)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9
+       WHERE EXISTS (SELECT 1 FROM oauth_sessions WHERE id = ?8)`,
+    ).bind(hash, session.client_id, session.redirect_uri, session.code_challenge, session.resource, session.device_id, codeExpires, session.id, githubUserId),
+    env.DB.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(session.id),
+  ]);
+  if (!issued[0]?.meta?.changes) return json({ error: "invalid_session" }, 410);
+  const redirect = new URL(session.redirect_uri);
+  redirect.searchParams.set("code", verifier);
+  redirect.searchParams.set("state", session.state);
+  return json({ redirect: redirect.toString() });
 }
 
 export async function handleOAuthToken(request: Request, env: Env) {
-  if (request.method !== "POST") return new Response(null, { status: 405, headers: { ...JSON_HEADERS, allow: "POST" } }); const form = await request.formData().catch(() => null); if (!form || form.get("grant_type") !== "authorization_code") return json({ error: "invalid_request" }, 400); const clientId = form.get("client_id"); const redirectUri = form.get("redirect_uri"); const verifier = form.get("code"); const challenge = form.get("code_verifier"); const resource = form.get("resource"); if (!validClient(clientId) || !validRedirect(redirectUri) || typeof verifier !== "string" || !validChallenge(challenge) || typeof resource !== "string") return json({ error: "invalid_request" }, 400); const hash = await sha256Base64Url(verifier); const row = await env.DB.prepare("SELECT code_hash, client_id, redirect_uri, code_challenge, resource, device_id FROM oauth_codes WHERE code_hash = ?1 AND client_id = ?2 AND redirect_uri = ?3 AND resource = ?4 AND expires_at > ?5").bind(hash, clientId, redirectUri, resource, new Date().toISOString()).first<{ code_hash: string; client_id: string; redirect_uri: string; code_challenge: string; resource: string; device_id: string }>(); if (!row || await sha256Base64Url(challenge) !== row.code_challenge) return json({ error: "invalid_grant" }, 400); const consumed = await env.DB.prepare("DELETE FROM oauth_codes WHERE code_hash = ?1 AND client_id = ?2 AND redirect_uri = ?3 AND resource = ?4 AND code_challenge = ?5 RETURNING device_id").bind(hash, clientId, redirectUri, resource, row.code_challenge).first<{ device_id: string }>(); if (!consumed) return json({ error: "invalid_grant" }, 400); const token = createBearerToken(); const tokenHash = await sha256Base64Url(token); const expiresAt = new Date(Date.now() + TOKEN_TTL * 1000).toISOString(); const writes = await env.DB.batch([env.DB.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued) SELECT ?1,?2,github_user_id,?3,?4,?5,1 FROM devices WHERE id = ?2 AND github_user_id = ?6").bind(tokenHash, consumed.device_id, new Date().toISOString(), expiresAt, resource, owner(env))]); if (!writes[0]?.meta?.changes) return json({ error: "invalid_grant" }, 400); await env.DB.prepare("UPDATE oauth_clients SET last_used_at = ?1 WHERE client_id = ?2").bind(new Date().toISOString(), clientId).run(); return json({ access_token: token, token_type: "Bearer", expires_in: TOKEN_TTL, scope: "mcp", resource });
+  if (request.method !== "POST") return new Response(null, { status: 405, headers: { ...JSON_HEADERS, allow: "POST" } });
+  const form = await request.formData().catch(() => null);
+  if (!form || form.get("grant_type") !== "authorization_code") return json({ error: "invalid_request" }, 400);
+  const clientId = form.get("client_id");
+  const redirectUri = form.get("redirect_uri");
+  const verifier = form.get("code");
+  const challenge = form.get("code_verifier");
+  const resource = form.get("resource");
+  if (!validClient(clientId) || !validRedirect(redirectUri) || typeof verifier !== "string" || !validChallenge(challenge) || typeof resource !== "string") return json({ error: "invalid_request" }, 400);
+  const hash = await sha256Base64Url(verifier);
+  const row = await env.DB.prepare(
+    "SELECT code_hash, client_id, redirect_uri, code_challenge, resource, device_id, github_user_id FROM oauth_codes WHERE code_hash = ?1 AND client_id = ?2 AND redirect_uri = ?3 AND resource = ?4 AND expires_at > ?5",
+  ).bind(hash, clientId, redirectUri, resource, new Date().toISOString()).first<{ code_hash: string; client_id: string; redirect_uri: string; code_challenge: string; resource: string; device_id: string; github_user_id: string | null }>();
+  if (!row || !row.github_user_id || await sha256Base64Url(challenge) !== row.code_challenge) return json({ error: "invalid_grant" }, 400);
+  const consumed = await env.DB.prepare(
+    "DELETE FROM oauth_codes WHERE code_hash = ?1 AND client_id = ?2 AND redirect_uri = ?3 AND resource = ?4 AND code_challenge = ?5 AND github_user_id = ?6 RETURNING device_id, github_user_id",
+  ).bind(hash, clientId, redirectUri, resource, row.code_challenge, row.github_user_id).first<{ device_id: string; github_user_id: string }>();
+  if (!consumed) return json({ error: "invalid_grant" }, 400);
+  const token = createBearerToken();
+  const tokenHash = await sha256Base64Url(token);
+  const expiresAt = new Date(Date.now() + TOKEN_TTL * 1000).toISOString();
+  const writes = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued)
+       SELECT ?1, ?2, ?6, ?3, ?4, ?5, 1 FROM devices
+       WHERE id = ?2 AND github_user_id = ?6 AND ?6 IS NOT NULL`,
+    ).bind(tokenHash, consumed.device_id, new Date().toISOString(), expiresAt, resource, consumed.github_user_id),
+  ]);
+  if (!writes[0]?.meta?.changes) return json({ error: "invalid_grant" }, 400);
+  await env.DB.prepare("UPDATE oauth_clients SET last_used_at = ?1 WHERE client_id = ?2").bind(new Date().toISOString(), clientId).run();
+  return json({ access_token: token, token_type: "Bearer", expires_in: TOKEN_TTL, scope: "mcp", resource });
 }

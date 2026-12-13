@@ -6,20 +6,23 @@
 
 ### 新增 / Added
 
-- 新设备配对与 MCP 访问采用两个独立 GitHub Device Flow 登录；Worker 对 GitHub 数值 User ID 做 allowlist 校验，仅请求 `read:user`，GitHub access token 不返回 App/MCP。
+- 将 Android APK 的 GitHub Device Flow 改为粘贴 GitHub PAT 验证：Worker 仅调用 GitHub `/user` 并将数值账号 ID 绑定到设备，不设全局用户白名单；Remote MCP OAuth 保持独立，并只授权相同账号的设备。
+- MCP PAT 签发同时要求当前设备写令牌与匹配的设备 ID，避免只凭公开设备 ID 换取 MCP token。
+- 保留 Worker GitHub Device Flow 兼容接口；Android 配对及 MCP token 签发改用 PAT，PAT 不写入 D1 或返回给 App/MCP。
 - 将设备写 token 与 MCP token 分离；Android GitHub 登录产生的 MCP token 有效 30 天且每设备只保留一个有效值，重新登录会轮换该旧 token。旧设备须 GitHub 认领并轮换写 token 后才能恢复云端访问。
-- 新增 ChatGPT 自定义 MCP 所需的 OAuth 2.0 元数据、动态客户端注册、Authorization Code + S256 PKCE；授权码一次性消费并绑定注册回调、state、challenge、GitHub allowlist 账号及明确设备 ID。OAuth 另发放 30 天、限定 MCP resource 的令牌，不轮换旧版令牌，并要求用户在已配对设备批准会话。
+- 新增 ChatGPT 自定义 MCP 所需的 OAuth 2.0 元数据、动态客户端注册、Authorization Code + S256 PKCE；授权码一次性消费并绑定注册回调、state、challenge、GitHub 数值账号 ID 与明确设备 ID。OAuth 另发放 30 天、限定 MCP resource 的令牌，不轮换旧版令牌，并要求用户在已配对设备批准会话；OAuth GitHub 账号必须与该设备 owner 相同。
 
 ### 安全与隐私 / Security and privacy
 
+- `/mcp` 仅接受签发给该确切资源的有效 OAuth 令牌；旧版非 OAuth MCP 令牌不能调用 MCP 工具。Android 的 `/v1/...` 配对与设备数据接口认证不变。
 - 关闭旧 `/v1/pair` 入口；GitHub 登录启动按 IP 哈希计数限流，轮询遵守 GitHub Device Flow 间隔，会话中的 device code 以 AES-GCM 加密保存并一次性消费。
 - GitHub Device Flow 与用户资料请求不跟随上游重定向，兼容 Cloudflare Workers Fetch 运行时。
-- D1 增加 GitHub 身份、Device Flow 会话、登录限流和 MCP token 哈希 migration；旧未绑定设备只保留自撤销能力。
-- 部署要求 GitHub OAuth App 启用 Device Flow，并设置 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID` 与 `CANARYMCP_GITHUB_ALLOWED_USER_ID` repository variables。
+- D1 增加 GitHub 身份、Device Flow 会话、登录限流和 MCP token 哈希 migration；新增 `0009_oauth_codes_github_user.sql` 将 OAuth 授权码绑定到 GitHub 数值用户 ID，迁移前尚未兑换的授权码需重新发起登录；旧未绑定设备只保留自撤销能力。
+- Remote MCP OAuth 需要 GitHub OAuth App 启用 Device Flow，并设置 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`；Worker 不再要求配置全局 GitHub 用户白名单。
 
 ### 发布准备 / Release preparation
 
-- 将 Android `versionCode` 提升至 `3`、`versionName` 提升至 `0.2.1`；本版本不改变 Android 或 Worker 功能。
+- Android `versionCode` 与 `versionName` 沿用 `0.2.1` 候选值；本次认证修正不创建新 release、tag 或公开制品。
 - 增加从 `CANARYMCP_RELEASE_*` 环境变量读取本地签名配置的能力；签名密钥与口令不进入仓库，未配置时 Release 构建仍为未签名。
 - 已构建并验证首个签名 Android Release APK 候选：6,851,866 bytes，SHA-256 `03f8e9343a14df4b7a757cfe2fabf9e8548db272fd1f6c15f3e8ccfc8aa53da8`；签名使用 RSA-4096 与 APK Signature Scheme v2。密钥库保存在仓库外，不作为公开附件。尚未创建公开 tag 或 GitHub Release。
 

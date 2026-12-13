@@ -45,7 +45,7 @@ Android 将 `READ_SMS` 列为 hard-restricted 权限，安装器需允许授予�
 
 ## 令牌与云端存储
 
-Android 与 Worker 之间使用 HTTPS（本机 Debug 模拟器例外）。配对时，用户输入的 `PAIRING_SECRET` 会发送到 App 中填写的 Worker 地址；只应配对自己控制或充分信任的 Worker。配对响应一次性返回设备令牌与 MCP 令牌。Android 使用 Android Keystore 加密保存在本机；D1 只保存两者的 SHA-256 哈希。MCP 令牌可读取配对设备的上下文并排队手机动作，不能修改/删除上下文或绕过手机确认。
+Android 与 Worker 之间的生产通信使用 HTTPS；普通本机 Debug API 可使用模拟器回环地址，但 GitHub PAT 验证始终强制 HTTPS。配对时，用户输入的 `PAIRING_SECRET` 和 GitHub PAT 会发送到 App 中填写的 Worker 地址；PAT 仅用于请求 GitHub `/user` 并验证账号，不写入 D1 或返回给 App。只应向自己控制或充分信任的 Worker 发送这些值。配对响应只一次性返回设备写令牌；MCP 令牌需在配对后用同一 GitHub 账号的 PAT 和当前设备写令牌单独签发。Android 使用 Android Keystore 加密保存在本机；D1 只保存两个 CanaryMCP 令牌的 SHA-256 哈希。MCP 令牌可读取配对设备的上下文并排队手机动作，不能修改/删除上下文或绕过手机确认。
 
 D1 每设备、每类别仅保存一条最新上下文快照。到期后 API/MCP 不返回，后台 Cron 每日删除过期行。REST/MCP 在输出前会再次按当前 schema 校验每条记录；不符合新白名单的历史 payload 会 fail closed，不会返回给客户端，并按其原有过期时间清理。D1 还保存随机设备 ID、设备标签、令牌哈希、动作队列、已配置 Webhook 密文及最少的投递结果。当前未在仓库配置或验证 Cloudflare 数据区域；启用服务前应由维护者查清账户和产品实际处理区域并公开说明。
 

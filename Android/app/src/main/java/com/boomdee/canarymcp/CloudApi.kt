@@ -23,19 +23,9 @@ data class SyncResult(
 )
 
 class CloudApi(private val baseUrl: String, private val token: String? = null) {
-    data class GitHubChallenge(
-        val sessionId: String,
-        val userCode: String,
-        val verificationUri: String,
-        val expiresIn: Int,
-        val intervalSeconds: Int,
-        val purpose: String,
-    )
-
-    data class GitHubPollResult(
+    data class GitHubAuthResult(
         val status: String,
         val purpose: String?,
-        val intervalSeconds: Int,
         val deviceId: String?,
         val deviceToken: String?,
         val mcpToken: String?,
@@ -43,43 +33,30 @@ class CloudApi(private val baseUrl: String, private val token: String? = null) {
         val githubLogin: String?,
     )
 
-    suspend fun startGitHubLogin(
+    suspend fun authorizeWithGitHubPat(
         mode: String,
+        githubPat: String,
         pairingSecret: String? = null,
         label: String? = null,
         deviceId: String? = null,
         authenticateWithDeviceToken: Boolean = false,
-    ): GitHubChallenge = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("mode", mode)
+    ): GitHubAuthResult = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("mode", mode)
+            .put("githubPat", githubPat)
         pairingSecret?.let { body.put("pairingSecret", it) }
         label?.let { body.put("label", it) }
         deviceId?.let { body.put("deviceId", it) }
         val response = request(
             method = "POST",
-            path = "/v1/auth/github/device",
+            path = "/v1/auth/github/pat",
             body = body,
             authenticated = authenticateWithDeviceToken,
+            requireHttps = true,
         )
-        GitHubChallenge(
-            sessionId = response.getString("sessionId"),
-            userCode = response.getString("userCode"),
-            verificationUri = response.getString("verificationUri"),
-            expiresIn = response.optInt("expiresIn", 900),
-            intervalSeconds = response.optInt("intervalSeconds", 5),
-            purpose = response.optString("purpose"),
-        )
-    }
-
-    suspend fun pollGitHubLogin(sessionId: String): GitHubPollResult = withContext(Dispatchers.IO) {
-        val response = request(
-            method = "POST",
-            path = "/v1/auth/github/poll",
-            body = JSONObject().put("sessionId", sessionId),
-        )
-        GitHubPollResult(
+        GitHubAuthResult(
             status = response.optString("status", ""),
             purpose = response.optString("purpose").takeIf { it.isNotBlank() },
-            intervalSeconds = response.optInt("intervalSeconds", 5),
             deviceId = response.optString("deviceId").takeIf { it.isNotBlank() },
             deviceToken = response.optString("deviceToken").takeIf { it.isNotBlank() },
             mcpToken = response.optString("mcpToken").takeIf { it.isNotBlank() },
@@ -241,11 +218,12 @@ class CloudApi(private val baseUrl: String, private val token: String? = null) {
         path: String,
         body: JSONObject? = null,
         authenticated: Boolean = false,
+        requireHttps: Boolean = false,
     ): JSONObject {
         if (authenticated && token.isNullOrBlank()) throw IllegalStateException("请先配对设备。")
         val root = baseUrl.trim().trimEnd('/')
         val parsed = runCatching { URL(root) }.getOrElse { throw IllegalArgumentException("Worker 地址无效。") }
-        val localDebugHost = BuildConfig.DEBUG && parsed.host.lowercase() in setOf("localhost", "127.0.0.1", "10.0.2.2")
+        val localDebugHost = !requireHttps && BuildConfig.DEBUG && parsed.host.lowercase() in setOf("localhost", "127.0.0.1", "10.0.2.2")
         if (parsed.protocol != "https" && !(localDebugHost && parsed.protocol == "http")) {
             throw IllegalArgumentException("Worker 地址必须使用 HTTPS。")
         }
@@ -275,9 +253,11 @@ class CloudApi(private val baseUrl: String, private val token: String? = null) {
                 val message = when (errorCode) {
                     "invalid_credentials", "unauthorized" -> "配对密钥或令牌无效，请检查连接设置。"
                     "github_login_required" -> "Worker 已要求 GitHub 登录；请更新 CanaryMCP App。"
-                    "github_auth_not_configured" -> "Worker 尚未配置 GitHub OAuth Client ID 和允许账号 ID。"
+                    "github_auth_not_configured" -> "Worker 尚未配置有效的配对密钥。"
+                    "github_pat_invalid" -> "GitHub PAT 无效、已过期，或缺少读取账号资料的权限。"
+                    "github_identity_unavailable" -> "暂时无法向 GitHub 验证账号，请稍后重试。"
+                    "invalid_label" -> "设备标签无效，请使用 1–80 个普通字符。"
                     "github_device_flow_disabled" -> "GitHub OAuth App 尚未启用 Device Flow。"
-                    "github_account_not_allowed" -> "此 GitHub 账号不在 CanaryMCP 允许名单中。"
                     "github_authorization_denied" -> "你拒绝了 GitHub 登录授权。"
                     "github_session_expired" -> "GitHub 登录码已过期，请重新开始。"
                     "github_session_not_found" -> "GitHub 登录会话已失效，请重新开始。"

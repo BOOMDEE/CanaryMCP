@@ -15,7 +15,6 @@ export interface Env {
   PAIRING_SECRET: string;
   WEBHOOK_ENCRYPTION_KEY?: string;
   GITHUB_OAUTH_CLIENT_ID?: string;
-  GITHUB_ALLOWED_USER_ID?: string;
   MCP_ALLOWED_ORIGINS?: string;
 }
 

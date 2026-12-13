@@ -10,6 +10,7 @@
 - 已确认 Android 无障碍服务的产品适用性与应用商店政策；不合规时从发行包移除该能力。
 - 已完成 Android 真机权限首次允许、部分允许、拒绝、设置撤权、离线和重启测试。
 - 已完成 Cloudflare staging/production D1 migration、Worker 部署、MCP 握手和设备隔离集成验证。
+- 已在真实部署环境验收 MCP OAuth 边界：未授权客户端可读取公开的 OAuth 发现和资源元数据，但在无令牌、伪造或无效令牌、过期/撤销令牌及非 OAuth 令牌下，不能通过 `tools/call` 调用受保护工具；有效 OAuth 令牌须能调用合适的只读工具。仅 `initialize` 或 `tools/list` 成功不足以通过验收。
 - 已设置最小权限 Cloudflare API Token；生产配对密钥仅保存在 Secret 管理器中并有轮换方案。
 - 已在 Cloudflare 等边缘层对 `/v1/pair` 配置失败尝试限流和监控；应用本身当前没有配对失败速率限制。
 - 已只配置可信的公网 HTTPS Webhook 目标；未添加自定义出站代理或 VPC 私网绑定，除非另行完成 SSRF 审查。

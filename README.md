@@ -49,19 +49,19 @@ cp .dev.vars.example .dev.vars
 # 为两个 secret 分别生成互不相同的 32-byte 随机值：
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
 # 将不同结果填入 PAIRING_SECRET 与 WEBHOOK_ENCRYPTION_KEY；不要提交 .dev.vars
-# 本地 GitHub 登录还需配置启用 Device Flow 的 OAuth App Client ID 和允许账号的数值 User ID。
+# 本地 Remote MCP OAuth 还需配置启用 Device Flow 的 GitHub OAuth App Client ID；Android PAT 验证不依赖此 Client ID。
 npm run db:local
 npm run dev
 ```
 
-Worker 本地地址默认为 `http://localhost:8787`；本地数据库与线上 D1 分离。Android Debug 模拟器可使用 `http://10.0.2.2:8787`，正式变体只允许 HTTPS。配对密钥会发送到 App 中填写的 Worker；仅向你控制或充分信任的端点配对。健康检查：`GET /health`。
+Worker 本地地址默认为 `http://localhost:8787`；本地数据库与线上 D1 分离。Android Debug 模拟器的普通 API 可使用 `http://10.0.2.2:8787`；GitHub PAT 验证即使在 Debug 版本也要求 HTTPS。配对密钥与 PAT 会发送到 App 中填写的 Worker；仅向你控制或充分信任的端点配对。健康检查：`GET /health`。
 
 ### 部署到 Cloudflare
 
-1. 创建 GitHub OAuth App 并启用 Device Flow。GitHub Actions 设置变量 `CLOUDFLARE_ACCOUNT_ID`、`CANARYMCP_GITHUB_OAUTH_CLIENT_ID`、`CANARYMCP_GITHUB_ALLOWED_USER_ID`，并设置密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 与 `WEBHOOK_ENCRYPTION_KEY`。允许账号 ID 必须是 GitHub 数值 User ID。
+1. 为 Remote MCP OAuth 创建并启用 GitHub OAuth App。GitHub Actions 设置变量 `CLOUDFLARE_ACCOUNT_ID`、`CANARYMCP_GITHUB_OAUTH_CLIENT_ID`，并设置密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 与 `WEBHOOK_ENCRYPTION_KEY`。无需配置单一 GitHub 用户白名单；每台设备通过 PAT 验证后绑定到对应的 GitHub 数值用户 ID。
 2. 两个应用密钥必须互相独立；生产配对密钥至少 32 字符，推荐 32-byte 随机 base64url。Webhook 加密密钥必须是 32 随机字节的 43 字符 base64url 值。
 3. 手动运行 **Actions → Deploy Worker → Run workflow**。Workflow 校验输入、测试/构建、按需创建 D1、应用 migrations、通过 Wrangler 上传 Worker secrets 并部署；push 不会自动部署生产。
-4. 配对前确认 `wrangler.jsonc` 中 D1 ID 指向目标账号，且 Worker/D1 token 权限满足最小权限要求。部署 workflow 会将 OAuth Client ID 与允许账号 ID 写入 Worker vars。
+4. 配对前确认 `wrangler.jsonc` 中 D1 ID 指向目标账号，且 Worker/D1 token 权限满足最小权限要求。部署 workflow 只注入 Remote MCP OAuth 所需的 OAuth Client ID；各设备的 GitHub 用户 ID 由 PAT 验证结果独立绑定。
 
 不要把真实值放在 Git、截图、Issue、URL 或文档中。更换 `WEBHOOK_ENCRYPTION_KEY` 会使既有加密配置无法解密；先在 App 删除 Webhook 再轮换。
 
@@ -74,7 +74,7 @@ cd Android
 ./gradlew assembleDebug
 ```
 
-新设备配对需配对密钥及 GitHub Device Flow 验证；Worker 仅允许配置的 GitHub 数值账号 ID。设备写令牌与 MCP 令牌分别由 Android Keystore 加密保存，MCP 访问必须在 App 再完成一次独立 GitHub 登录；MCP token 有效 30 天，每次重新登录会轮换并撤销该设备旧 MCP token。撤销设备会清空本地类别与远程动作授权开关；系统权限/默认短信角色仍需在 Android 设置中管理。复制 MCP 令牌是显式操作，剪贴板会在 1 分钟后尝试清除；Webhook URL 默认遮蔽并可短暂显示。App 恢复前台时会向 Worker 回查 Webhook 状态。关闭类别会在共享互斥锁下请求删除，避免旧删除请求覆盖新同步。
+新设备配对时需提供配对密钥并粘贴 GitHub PAT；Worker 验证 PAT 后把设备绑定到该账号的数值 ID，不设全局用户白名单。设备写令牌与 MCP 令牌分别由 Android Keystore 加密保存。签发设备 MCP token 时需再次粘贴同一 GitHub 账号的 PAT；Remote MCP OAuth 使用独立浏览器授权，但同样要求 GitHub 账号与手机批准设备所属账号一致。MCP token 有效 30 天，每次重新签发会轮换并撤销该设备旧 MCP token。撤销设备会清空本地类别与远程动作授权开关；系统权限/默认短信角色仍需在 Android 设置中管理。复制 MCP 令牌是显式操作，剪贴板会在 1 分钟后尝试清除；Webhook URL 默认遮蔽并可短暂显示。App 恢复前台时会向 Worker 回查 Webhook 状态。关闭类别会在共享互斥锁下请求删除，避免旧删除请求覆盖新同步。
 
 `v0.2.1` 候选 APK 已完成签名 Release 构建和本地证书校验，但本轮远程屏幕/短信改动仅做 Debug 编译，尚未真机验证；短信角色及 `READ_SMS` 可能因 App 不是完整短信/MMS 客户端而被系统拒绝。不要把 Debug APK 当作发行附件。无障碍与短信能力涉及高敏感信息，公开发布前须确认产品用途及应用商店规则。
 
@@ -158,19 +158,19 @@ cp .dev.vars.example .dev.vars
 # Generate two independent secrets (32 random bytes each):
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
 # Put different generated values in PAIRING_SECRET and WEBHOOK_ENCRYPTION_KEY; never commit .dev.vars
-# For local GitHub login, also set a Device Flow-enabled OAuth App client ID and allowed numeric GitHub user ID.
+# For local Remote MCP OAuth, also set a Device Flow-enabled GitHub OAuth App client ID; Android PAT verification does not use it.
 npm run db:local
 npm run dev
 ```
 
-The local Worker listens at `http://localhost:8787`; local D1 is separate from production. Android Debug emulators may use `http://10.0.2.2:8787`; Release variants require HTTPS. The pairing secret is sent to the Worker URL entered in the app, so pair only with an endpoint you control or fully trust. Health check: `GET /health`.
+The local Worker listens at `http://localhost:8787`; local D1 is separate from production. Android Debug emulators may use `http://10.0.2.2:8787` for ordinary APIs, but GitHub PAT verification requires HTTPS even in Debug builds. The pairing secret and PAT are sent to the Worker URL entered in the app, so pair only with an endpoint you control or fully trust. Health check: `GET /health`.
 
 ### Cloudflare deployment
 
-1. Create a GitHub OAuth App with Device Flow enabled. Add GitHub Actions variables `CLOUDFLARE_ACCOUNT_ID`, `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`, and `CANARYMCP_GITHUB_ALLOWED_USER_ID`, plus secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. The allowlisted account value must be the numeric GitHub user ID.
+1. Create and enable a GitHub OAuth App for Remote MCP OAuth. Add GitHub Actions variables `CLOUDFLARE_ACCOUNT_ID` and `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`, plus secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. No single-user GitHub allowlist is required; each device is bound to the numeric GitHub user ID verified from its PAT.
 2. Use independent values. The pairing secret must be at least 32 characters (32 random bytes in base64url is recommended). The webhook key must be 32 random bytes encoded as a 43-character base64url value.
 3. Manually run **Actions → Deploy Worker → Run workflow**. It validates inputs, checks/builds, creates D1 if needed, applies migrations, uploads Worker secrets with Wrangler, and deploys. Pushes do not deploy production automatically.
-4. Confirm the D1 ID in `wrangler.jsonc` points to the intended account and scope API permissions narrowly. The workflow injects the OAuth client ID and allowlisted user ID as Worker vars.
+4. Confirm the D1 ID in `wrangler.jsonc` points to the intended account and scope API permissions narrowly. The workflow injects only the OAuth client ID required by Remote MCP OAuth; each device binds to its own GitHub ID after PAT verification.
 
 Never commit real values or paste them into screenshots, issues, URLs, or docs. Rotating `WEBHOOK_ENCRYPTION_KEY` makes existing ciphertext unreadable; delete webhook settings in Android before rotation.
 
@@ -183,7 +183,7 @@ cd Android
 ./gradlew assembleDebug
 ```
 
-New device pairing requires the pairing secret and GitHub Device Flow verification; the Worker allows only the configured numeric GitHub user ID. Android Keystore encrypts separate device-write and MCP tokens plus local webhook settings. MCP access requires a second, separate GitHub login in the app; its token expires after 30 days, and each new login rotates the device's prior MCP token. It can read paired context and enqueue bounded phone actions, but cannot bypass each phone confirmation. Revoking pairing clears local category and remote-action toggles; system permissions/default SMS role remain managed in Android settings. Copying the MCP token is explicit; the clipboard is cleared after one minute when possible. The webhook URL is masked by default. On resume, the app checks webhook state from the Worker. Category deletion is serialized with sync and re-checks the latest owner preference before sending.
+New device pairing requires the pairing secret and a pasted GitHub PAT; the Worker verifies it and binds the device to that account's numeric ID, with no global user allowlist. Android Keystore encrypts separate device-write and MCP tokens plus local webhook settings. Minting the device's MCP token requires pasting a PAT for the same GitHub account. Remote MCP OAuth uses a separate browser authorization flow and also requires the GitHub account to match the phone-approved device. The MCP token expires after 30 days, and each new issuance rotates the device's prior MCP token. It can read paired context and enqueue bounded phone actions, but cannot bypass each phone confirmation. Revoking pairing clears local category and remote-action toggles; system permissions/default SMS role remain managed in Android settings. Copying the MCP token is explicit; the clipboard is cleared after one minute when possible. The webhook URL is masked by default. On resume, the app checks webhook state from the Worker. Category deletion is serialized with sync and re-checks the latest owner preference before sending.
 
 The `v0.2.1` candidate APK has been built and its certificate verified locally, but this remote screen/SMS change has only passed a Debug build and has not been tested on a real device. Android may reject the SMS role or `READ_SMS` because the app is not a full SMS/MMS client. Never use a Debug APK as a production release. Accessibility/SMS use is highly sensitive and needs product-purpose and app-store policy review.
 

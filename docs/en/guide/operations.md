@@ -2,7 +2,7 @@
 
 ## Repository layout
 
-`src/` contains the Worker API, MCP server, validation, and storage code. `migrations/` has versioned D1 SQL; migration 0002 adds context categories and webhook tables. `Android/` is the Kotlin/Compose app, and `docs/` is the VitePress bilingual site. `.github/workflows/ci.yml` runs worker checks, Wrangler dry run, docs build, and Android Debug build. `.github/workflows/deploy-worker.yml` is a manually triggered Cloudflare deployment.
+`src/` contains the Worker API, MCP server, validation, and storage code. `migrations/` has versioned D1 SQL; migration 0002 adds context categories and webhook tables, and migration 0009 binds OAuth authorization codes to a GitHub numeric user ID. `Android/` is the Kotlin/Compose app, and `docs/` is the VitePress bilingual site. `.github/workflows/ci.yml` runs worker checks, Wrangler dry run, docs build, and Android Debug build. `.github/workflows/deploy-worker.yml` is a manually triggered Cloudflare deployment.
 
 ## Worker and D1
 
@@ -19,7 +19,7 @@ npm run dev
 
 Create versioned SQL migration files and test them against local D1 before production. Production migrations run via the manual Deploy Worker workflow. Cloudflare documents [`wrangler d1 migrations apply`](https://developers.cloudflare.com/workers/wrangler/commands/d1/); interactive confirmation is skipped by non-interactive CI.
 
-GitHub Actions requires variables `CLOUDFLARE_ACCOUNT_ID`, `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`, and `CANARYMCP_GITHUB_ALLOWED_USER_ID`, plus secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. Create a GitHub OAuth App and enable Device Flow; use the allowlisted account's numeric user ID. Scope the Cloudflare API token to Workers Scripts Edit and D1 Edit. Generate the production webhook key as 32 random bytes encoded in base64url and store it as a secret; never use the local example value. See [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/).
+GitHub Actions requires variables `CLOUDFLARE_ACCOUNT_ID` and `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`, plus secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. Create a GitHub OAuth App and enable Device Flow for Remote MCP OAuth. There is no global GitHub user allowlist: each Android device is bound to the numeric account ID verified by its PAT, and Remote MCP OAuth must use that same account. Scope the Cloudflare API token to Workers Scripts Edit and D1 Edit. Generate the production webhook key as 32 random bytes encoded in base64url and store it as a secret; never use the local example value. See [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/).
 
 ## VitePress
 

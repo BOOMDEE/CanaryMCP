@@ -13,7 +13,7 @@
 ```bash
 npm ci
 cp .dev.vars.example .dev.vars
-# 编辑 .dev.vars：为 PAIRING_SECRET 和 WEBHOOK_ENCRYPTION_KEY 分别填写独立随机值；并配置启用 Device Flow 的 GitHub OAuth App Client ID 与允许账号的数值 User ID。
+# 编辑 .dev.vars：为 PAIRING_SECRET 和 WEBHOOK_ENCRYPTION_KEY 分别填写独立随机值；仅在本地测试 Remote MCP OAuth 时配置启用 Device Flow 的 GitHub OAuth App Client ID，无需全局用户白名单。
 # 每个值应为 43 个字符；不要使用模板中的占位符作为实际 secret。
 npm run db:local
 npm run dev

@@ -35,7 +35,7 @@ Android 端是用户控制的采集器，不会在后台自动扫描或定时上
 
 ## GitHub 双验证与令牌
 
-新设备配对须输入 Worker 配对密钥，再通过 GitHub Device Flow；Worker 只接受维护者配置的数值 GitHub User ID。浏览器授权后 App 才保存一次性设备写令牌。MCP 不会随配对自动启用：在已配对设备卡片里再按 **GitHub 登录并生成 MCP 令牌**，独立确认后得到有效 30 天的 MCP token；每次重新登录会让该设备此前的 MCP token 失效。设备令牌用于 Android 上传/删除和本机动作轮询，MCP 令牌仅用于 MCP 读取与排队动作；屏幕/短信仍需 App 独立授权和逐次手机确认。Android Keystore 加密保存两种 token；D1 只保留各自哈希。旧版设备首次升级后云端访问会暂停；使用原设备令牌做 GitHub 认领，成功会立刻轮换旧写令牌。无法认领时可撤销旧设备后重新配对。
+新设备配对时，在隐藏的 PAT 输入框粘贴 GitHub PAT，并填写 Worker 配对密钥；Worker 会将 GitHub 返回的数值 User ID 绑定到该设备，不设全局账号白名单。建议创建仅含 `read:user` 的 classic PAT。App 通过 HTTPS 将 PAT 发给 Worker 核验，Worker 不把它写入 D1 或返回给 App；App 提交时清空输入框。只向你信任的 Worker 地址粘贴 PAT。MCP 不会随配对自动启用：在已配对设备卡片输入与设备相同 GitHub 账号的 PAT 后，App 还会使用当前设备写令牌完成双重校验，签发有效 30 天的 MCP token；每次重新签发会让此前的 MCP token 失效。设备令牌用于 Android 上传/删除和本机动作轮询，MCP 令牌仅用于 MCP 读取与排队动作；屏幕/短信仍需 App 独立授权和逐次手机确认。Android Keystore 加密保存两种 token；D1 只保留各自哈希。旧版设备首次升级后云端访问会暂停；使用原设备令牌和 PAT 做 GitHub 认领，成功会立刻轮换旧写令牌。无法认领时可撤销旧设备后重新配对。此流程要求 Worker 地址为 HTTPS，即使 Debug 版本也不允许通过本地 HTTP Worker 发送 PAT；Remote MCP OAuth 使用独立授权流程，但同样要求 GitHub 账号与手机批准设备绑定的账号一致。
 
 ## 无障碍能力的重要风险
 
