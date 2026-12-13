@@ -1,8 +1,8 @@
 # CanaryMCP 变更记录 / Changelog
 
-重要变化按版本候选与发布日期记录。`0.2.0` 已于 2026-11-14 发布；`0.2.1` 仍为待审阅候选。
+重要变化按版本与发布日期记录。`0.2.0` 于 2026-11-14 发布，`0.2.1` 已发布；最新版本 `0.3.0` 于 2026-12-13 发布。
 
-## [Unreleased] — proposed `v0.2.1`
+## [0.3.0] — 2026-12-13
 
 ### 新增 / Added
 
@@ -26,17 +26,17 @@
 ### 候选验证 / Candidate checks
 
 - Worker 测试通过（57 项）、TypeScript 类型检查通过、VitePress 中英文文档构建通过；D1 migration `0001`–`0010` 在临时本地数据库应用成功。
-- Android `assembleDebug` 在设置 `ANDROID_HOME=/home/ubuntu/.android-sdk` 后构建成功；存在 Android API/deprecated API 编译警告。未在真实设备测试文件选择器、相机、短信/屏幕动作、审批切换或 Rhino 运行，也未部署 Worker/D1。
+- Android Debug 与签名 Release 构建成功；Release APK 的版本为 `0.3.0` / versionCode `4`，签名与 `v0.2.1` 使用同一 RSA-4096 证书、采用 APK Signature Scheme v2，并通过 zip 对齐检查。未在真实设备测试文件选择器、相机、短信/屏幕动作、审批切换或 Rhino 运行，也未部署 Worker/D1。
 
-### 发布准备 / Release preparation
+### 发布记录 / Release details
 
-- Android `versionCode` 与 `versionName` 沿用 `0.2.1` 候选值；本次认证修正不创建新 release、tag 或公开制品。
+- Android `versionName` / `versionCode` 为 `0.3.0` / `4`；GitHub tag `v0.3.0` 指向提交 `96b272c`。
 - 增加从 `CANARYMCP_RELEASE_*` 环境变量读取本地签名配置的能力；签名密钥与口令不进入仓库，未配置时 Release 构建仍为未签名。
-- 已构建并验证首个签名 Android Release APK 候选：6,851,866 bytes，SHA-256 `03f8e9343a14df4b7a757cfe2fabf9e8548db272fd1f6c15f3e8ccfc8aa53da8`；签名使用 RSA-4096 与 APK Signature Scheme v2。密钥库保存在仓库外，不作为公开附件。尚未创建公开 tag 或 GitHub Release。
+- 已公开发布签名 Android APK：7,480,228 bytes，SHA-256 `d60ade2bafa486004e7b137d7aa8264c499166777ed4d501d4ba7c72e4354da7`；密钥库保存在仓库外，不作为公开附件。
 
-### 发布前待维护者处理 / Release blockers
+### 发布后仍需维护者处理 / Post-release follow-up
 
-- 依照 `PRE-RELEASE-CHECKLIST.md`，尚需配置可用的支持与私密安全报告渠道、正式隐私/数据处理说明，并完成真机撤权/离线流程及新增动作与审批/代码资源占用测试、生产 Worker/D1/MCP 集成、Webhook 收件端验签、分布式登录滥用的 Cloudflare 边缘防护，以及无障碍分发政策审查。
+- 依照 `PRE-RELEASE-CHECKLIST.md`，后续仍需配置可用的支持与私密安全报告渠道、正式隐私/数据处理说明，并完成真机撤权/离线流程及新增动作与审批/代码资源占用测试、生产 Worker/D1/MCP 集成、Webhook 收件端验签、分布式登录滥用的 Cloudflare 边缘防护，以及无障碍分发政策审查。
 
 ## [0.2.0] — 2026-11-14
 
