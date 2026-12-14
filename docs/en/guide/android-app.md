@@ -43,14 +43,14 @@ Only one latest snapshot per category is stored. The API/MCP stops returning a s
 
 For new-device pairing, paste a GitHub PAT into the masked field and enter the Worker pairing secret; the Worker binds GitHub’s returned numeric user ID to that device, with no global account allowlist. Prefer a classic PAT with only `read:user`. The app sends the PAT to the Worker over HTTPS for verification; the Worker does not write it to D1 or return it to the app, and the app clears the field when submitting. Paste it only to a Worker you trust. Pairing does not enable MCP: on the paired-device card, submit a PAT for the same GitHub account and the current device write token to issue a 30-day MCP token; each issuance invalidates the previous MCP token for that device. The device token is used for Android uploads/deletion and local action polling; the MCP token is for MCP reads and queued actions, still subject to local app toggles, Android permissions, and the phone's approval mode. **Always approve** prompts for each action by default; **Auto-allow (including high-risk actions)** can skip in-app confirmation, but cannot be switched remotely by the Worker/MCP or bypass system file pickers and camera UI. Android Keystore encrypts both tokens and local webhook settings; D1 stores token hashes. Cloud access for legacy unlinked devices is disabled after upgrade; claim the device with its old device token and a PAT to rotate that token, or revoke it and pair again. This flow requires HTTPS even in Debug builds; it will not send a PAT to a local HTTP Worker. Remote MCP OAuth remains separate and must use the GitHub account bound to the phone-approved device.
 
-## Build
+## Source, build, and APKs
 
-Open `Android/` in Android Studio with JDK 17 and SDK 35; minimum API is 26. Sync reports per-category success, failure, and unavailable data; one category failure does not stop the others:
+Android source and signed APK releases are maintained in the standalone [BOOMDEE/CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android) repository. This Worker repository no longer contains the Android project or provides APK downloads. Build with JDK 17 and Android SDK 35:
 
 ```bash
-cd Android
+git clone https://github.com/BOOMDEE/CanaryMCP-Android.git
+cd CanaryMCP-Android
 ./gradlew assembleDebug
-./gradlew assembleRelease
 ```
 
-Debug builds allow the emulator loopback URL `http://10.0.2.2:8787`; Release requires HTTPS. Release APK/AAB packaging fails unless signing environment variables are configured; the repository has no production signing key. The accessibility feature must be reviewed against the target distribution policies before release.
+A signed Release build requires local signing environment variables; never commit the keystore or passwords. Download releases from the [Android repository's Releases page](https://github.com/BOOMDEE/CanaryMCP-Android/releases). SMS and accessibility distribution policies still need review for the target platform.

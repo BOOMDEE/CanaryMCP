@@ -47,14 +47,14 @@ Android 端是用户控制的采集器，不会在后台自动扫描或定时上
 
 无障碍树可能读到屏幕上的验证码、私人通信、医疗/金融信息和其他敏感文字。即便节点文字有上限、密码字段被过滤、只采一屏，也无法保证其他应用不会把敏感内容放在普通节点里。不要在这些屏幕上触发快照。Android 将无障碍服务定位为辅助功能用途；公开分发前要确认目标平台规则和产品用途，维护者可以在发布构建前移除此能力。
 
-## Android 工程命令
+## 源码、构建与 APK
 
-在 Android Studio 打开 `Android/`；需 JDK 17、SDK 35，最低 API 26。同步按类别分别报告上传成功、失败与无可用快照；单个类别出错不会中断其余类别。
+Android 源码和签名 APK Release 位于独立仓库 [BOOMDEE/CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。本 Worker 仓库不再包含 Android 工程或提供 APK 下载。使用 JDK 17、Android SDK 35 构建：
 
 ```bash
-cd Android
+git clone https://github.com/BOOMDEE/CanaryMCP-Android.git
+cd CanaryMCP-Android
 ./gradlew assembleDebug
-./gradlew assembleRelease
 ```
 
-Debug 构建允许模拟器本机地址 `http://10.0.2.2:8787`；Release 只接受 HTTPS。Release APK/AAB 打包会要求配置签名环境变量；缺少密钥时构建将失败，不会静默产出未签名发行包。当前仓库没有生产签名 key。
+签名 Release 构建还需要本地配置签名环境变量；不要提交 keystore 或口令。Release APK 入口为[新仓库 Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases)。SMS/无障碍分发政策仍需按目标平台单独核验。

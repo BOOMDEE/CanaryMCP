@@ -1,4 +1,11 @@
 # CanaryMCP 变更记录 / Changelog
+## [Unreleased] — Repository split
+
+### 仓库调整 / Repository changes
+- 将 Android 源码按 `Android/` 子目录历史拆分至 [`BOOMDEE/CanaryMCP-Android`](https://github.com/BOOMDEE/CanaryMCP-Android)，保留 `v0.2.0`、`v0.2.1`、`v0.3.0` Android 历史标签。
+- 将历史 APK Release 与原始 APK 附件迁至新仓库；此 Worker 仓库不再包含 Android 源码或提供 APK 下载，旧 Release 记录转为草稿。
+- Remove Android build jobs from this repository's CI; Android CI now runs in the standalone app repository.
+
 
 重要变化按版本与发布日期记录。`0.2.0` 于 2026-11-14 发布，`0.2.1` 已发布；最新版本 `0.3.0` 于 2026-12-13 发布。
 

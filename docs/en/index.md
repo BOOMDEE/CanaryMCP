@@ -2,7 +2,7 @@
 
 CanaryMCP connects Android to a Cloudflare Remote MCP service. Seven context categories are off by default and sync only when the owner taps “Sync enabled data.” Screen, SMS, file, camera, and JavaScript actions have separate toggles. Phone actions default to per-action approval; **Auto-allow (including high-risk actions)** can be enabled only on the phone.
 
-> [!WARNING] This is a reviewable implementation candidate, not a published release. Production Cloudflare deployment, Android device end-to-end tests, a signed Android release package, and distribution-policy review have not been completed.
+> Android source and APK releases have moved to [https://github.com/BOOMDEE/CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android). This repository now focuses on the Worker/D1/MCP service and no longer provides Android APK downloads.
 
 ## What it does
 
@@ -28,7 +28,7 @@ No scheduled background context sync, location history, contacts/notifications, 
 
 ## Candidate status
 
-`v0.2.0` was publicly released on 2026-11-14. Candidate version: `0.2.1`; proposed tag: `v0.2.1`. The candidate APK and Release remain under review. Resolve the blockers in `PRE-RELEASE-CHECKLIST.md` and review the exact tag, notes, and attachments before any public release.
+The latest Worker code tag is `v0.3.0` (2026-12-13). Android `v0.2.0`, `v0.2.1`, and `v0.3.0` release history is now at [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases); this repository no longer provides APK downloads.
 
 ## Official references
 

@@ -6,7 +6,7 @@
 
 CanaryMCP 将 Android 手机与 Cloudflare Worker/D1、Remote MCP 连接：设备上下文由用户逐类授权并手动同步；另可独立授权远程屏幕、短信、选定文件、相机预览及受限 JavaScript 动作。手机默认逐项审批；用户也可在手机本机选择“自动允许（包括高风险操作）”，跳过 App 内逐次确认。MCP/Worker 不能更改此模式或绕过独立开关、Android 权限、系统文件选择器和相机界面。MCP 令牌也可让 AI 向设备所有者配置的单一 Webhook 发送短文本（仅在用户明确要求时）。
 
-> **状态：`0.2.1` 为待审阅候选；`v0.2.0` 已于 2026-11-14 公开发布。** 拟议 tag 为 `v0.2.1`。首个签名 Android APK 候选已构建并通过本地验签，但生产 Cloudflare、Android 真机权限、外部 MCP 客户端和收件端签名尚未端到端验证；公开 Release 仍须审阅确切 tag、notes 与附件，并完成 `PRE-RELEASE-CHECKLIST.md` 中的阻塞项。
+> **仓库拆分：** Android 源码和 APK Release 已迁至 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)；本仓库仅维护 Worker/D1/Remote MCP，不再包含 Android 源码或提供 Android APK 下载。原 v0.2.0、v0.2.1、v0.3.0 Release 记录已迁移；本仓库的旧 Release 已转为草稿。Worker 最新代码 tag 为 `v0.3.0`。
 
 ### 能力与边界
 
@@ -69,16 +69,8 @@ Worker 本地地址默认为 `http://localhost:8787`；本地数据库与线上 
 
 ### Android App
 
-使用 Android Studio 打开 `Android/`：compile/target SDK 35、min SDK 26、JDK 17。调试构建：
+Android 源码和签名 APK Release 已独立维护于 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。此仓库不再包含 Android 源码或提供 APK 下载；历史 APK 也只在新仓库的 [Releases 页面](https://github.com/BOOMDEE/CanaryMCP-Android/releases) 提供。
 
-```bash
-cd Android
-./gradlew assembleDebug
-```
-
-新设备配对时需提供配对密钥并粘贴 GitHub PAT；Worker 验证 PAT 后把设备绑定到该账号的数值 ID，不设全局用户白名单。设备写令牌与 MCP 令牌分别由 Android Keystore 加密保存。签发设备 MCP token 时需再次粘贴同一 GitHub 账号的 PAT；Remote MCP OAuth 使用独立浏览器授权，但同样要求 GitHub 账号与手机批准设备所属账号一致。MCP token 有效 30 天，每次重新签发会轮换并撤销该设备旧 MCP token。撤销设备会清空本地类别与远程动作授权开关；系统权限/默认短信角色仍需在 Android 设置中管理。复制 MCP 令牌是显式操作，剪贴板会在 1 分钟后尝试清除；Webhook URL 默认遮蔽并可短暂显示。App 恢复前台时会向 Worker 回查 Webhook 状态。关闭类别会在共享互斥锁下请求删除，避免旧删除请求覆盖新同步。
-
-`v0.2.1` 候选 APK 已完成签名 Release 构建和本地证书校验，但本轮远程屏幕/短信改动仅做 Debug 编译，尚未真机验证；短信角色及 `READ_SMS` 可能因 App 不是完整短信/MMS 客户端而被系统拒绝。不要把 Debug APK 当作发行附件。无障碍与短信能力涉及高敏感信息，公开发布前须确认产品用途及应用商店规则。
 
 ### 文档站
 
@@ -117,7 +109,7 @@ Worker 单元测试、静态文档构建和 Wrangler dry-run 不等同于生产 
 
 CanaryMCP connects Android to a Cloudflare Worker/D1 backend and Remote MCP. Device context is opted into by category and synced manually. The owner can separately authorize remote screen, SMS, selected-file, camera-preview, and bounded JavaScript actions. The phone defaults to per-action approval; the owner can also select **Auto-allow (including high-risk actions)** locally to skip in-app confirmations. The Worker/MCP cannot change that mode or bypass separate app toggles, Android permissions, system file pickers, or the camera UI. The MCP token can also send short text to one app-configured webhook only when the user explicitly asks.
 
-> **Status: `0.2.1` is a candidate under review; `v0.2.0` was publicly released on 2026-11-14.** Proposed tag: `v0.2.1`. The first signed Android APK candidate has been built and locally verified, but production Cloudflare, real-device permission flows, external MCP interoperability, and receiver-side signature checks have not been end-to-end tested. Review the exact tag, notes, and attachments and resolve the blockers in `PRE-RELEASE-CHECKLIST.md` before public release.
+> **Repository split:** Android source and APK releases have moved to [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android). This repository now contains only the Worker/D1/Remote MCP; it no longer contains Android source or provides APK downloads. The v0.2.0, v0.2.1, and v0.3.0 release records were migrated, and the old releases here are drafts. The latest Worker code tag is `v0.3.0`.
 
 ### Capabilities and boundaries
 
@@ -180,16 +172,8 @@ Never commit real values or paste them into screenshots, issues, URLs, or docs. 
 
 ### Android app
 
-Open `Android/` in Android Studio. It uses compile/target SDK 35, min SDK 26, and JDK 17:
+Android source and signed APK releases are maintained separately at [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android). This repository no longer contains Android source or provides APK downloads; historical APKs are available only from the new repository's [Releases page](https://github.com/BOOMDEE/CanaryMCP-Android/releases).
 
-```bash
-cd Android
-./gradlew assembleDebug
-```
-
-New device pairing requires the pairing secret and a pasted GitHub PAT; the Worker verifies it and binds the device to that account's numeric ID, with no global user allowlist. Android Keystore encrypts separate device-write and MCP tokens plus local webhook settings. Minting the device's MCP token requires pasting a PAT for the same GitHub account. Remote MCP OAuth uses a separate browser authorization flow and also requires the GitHub account to match the phone-approved device. The MCP token expires after 30 days, and each new issuance rotates the device's prior MCP token. It can read paired context and enqueue bounded phone actions, but cannot change the phone's local approval mode or bypass independent action toggles, Android permissions, the system file picker, or camera UI. **Always approve** prompts for each action by default; **Auto-allow (including high-risk actions)** skips in-app prompts within enabled scopes. Revoking pairing clears local category and remote-action toggles; system permissions/default SMS role remain managed in Android settings. Copying the MCP token is explicit; the clipboard is cleared after one minute when possible. The webhook URL is masked by default. On resume, the app checks webhook state from the Worker. Category deletion is serialized with sync and re-checks the latest owner preference before sending.
-
-The `v0.2.1` candidate APK has been built and its certificate verified locally. The remote phone-action additions and approval modes in this branch have passed a Debug build but have not been tested on a real device. Android may reject the SMS role or `READ_SMS` because the app is not a full SMS/MMS client. Never use a Debug APK as a production release. Accessibility/SMS use is highly sensitive and needs product-purpose and app-store policy review.
 
 ### Documentation site
 

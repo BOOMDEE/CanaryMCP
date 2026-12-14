@@ -4,9 +4,9 @@
 
 - `src/`：Cloudflare Worker REST/MCP 服务、D1 数据访问、安全与校验。
 - `migrations/`：D1 schema。`0001_initial.sql` 初始化设备/快照；`0002_webhooks_and_context_categories.sql` 增加类别与 Webhook 配置/审计/限流；`0009_oauth_codes_github_user.sql` 为 OAuth 授权码绑定 GitHub 数值用户 ID；`0010_extended_device_actions.sql` 扩展手机动作白名单。
-- `Android/`：Kotlin、Jetpack Compose App。
+- Android App 源码与 APK Release 位于 [`BOOMDEE/CanaryMCP-Android`](https://github.com/BOOMDEE/CanaryMCP-Android)。
 - `docs/`：VitePress 中文/英文文档站。
-- `.github/workflows/ci.yml`：Worker 类型检查、单元测试、Wrangler dry-run、文档构建和 Android Debug 构建。
+- `.github/workflows/ci.yml`：Worker 类型检查、单元测试、Wrangler dry-run 与文档构建；Android Debug 构建由独立 App 仓库负责。
 - `.github/workflows/deploy-worker.yml`：仅手动触发的 Cloudflare Worker/D1 部署。
 - `.github/workflows/deploy-docs.yml`：仅文档改动或手动触发的独立 VitePress 文档 Worker 部署。
 
@@ -45,10 +45,10 @@ npm run docs:preview
 
 ## 验证与待补项目
 
-项目使用 Node.js 22.12+（Vitest 5 要求）。CI / 本地可验证依赖审计、Worker 类型检查、测试、dry-run、D1 本地 migration、VitePress 静态构建和 Android Debug 编译（有 Android SDK 时）。单元测试不证明生产 Cloudflare 集成，也不替代真机权限首次授权/拒绝/撤销、不同 MCP 客户端握手和 Webhook 接收方验证测试。
+项目使用 Node.js 22.12+（Vitest 5 要求）。CI / 本地可验证依赖审计、Worker 类型检查、测试、dry-run、D1 本地 migration 与 VitePress 静态构建。Android CI 在独立 App 仓库运行。单元测试不证明生产 Cloudflare 集成，也不替代真机权限首次授权/拒绝/撤销、不同 MCP 客户端握手和 Webhook 接收方验证测试。
 
-本次构建环境已配置 Android SDK 35 与 Java 编译器；实际构建结果及签名校验应以候选记录为准。真机测试尚未执行。公开发布前仍需确认正式隐私政策、跨境/处理说明、可用支持与私密安全报告渠道、无障碍服务分发政策、配对入口边缘层失败限流，以及最终附件。
+Android 源码与 APK 历史已迁至 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。本仓库的 `v0.3.0` Worker 代码 tag 于 2026-12-13 发布；Android `v0.2.0`、`v0.2.1` 与 `v0.3.0` Release 历史已迁至新仓库。真机验证及正式隐私/分发审查仍以各版本说明为准。
 
-## Release 候选
+## Release 记录
 
-`v0.2.0` 已于 2026-11-14 公开发布。当前候选为 `v0.2.1`（Android `versionCode 3` / `versionName 0.2.1`），拟议 tag 为 `v0.2.1`；尚未创建或推送该 tag，也未发布对应 GitHub Release。候选签名 APK 不代表真机或生产集成测试通过。公开发布前须完成 `PRE-RELEASE-CHECKLIST.md` 的阻塞项，并逐项审阅完整 notes 与附件清单。
+Worker 最新代码 tag 为 `v0.3.0`（2026-12-13）。Android APK 下载与历史 Release 位于 [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases)；本仓库旧 Release 页面已转为草稿，不再公开提供 APK。

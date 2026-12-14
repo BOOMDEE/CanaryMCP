@@ -2,7 +2,7 @@
 
 ## Requirements
 
-Use Node.js 22.12+, JDK 17, and Android SDK 35. Android minSdk is 26; dynamic colors are available from Android 12. Cloudflare Workers and D1 are needed only for deployment.
+Use Node.js 22.12+ for this repository. JDK 17 and Android SDK 35 are needed only to build the separate Android app, whose source and APK downloads are at [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android); its minimum Android API is 26. Cloudflare Workers and D1 are needed only for deployment.
 
 ## Run the Worker locally
 
@@ -27,16 +27,10 @@ printf 'WEBHOOK_ENCRYPTION_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' |
 
 A lost production encryption key makes existing encrypted destinations unreadable. Delete and reconfigure each webhook before rotating it.
 
-## Build and pair Android
+## Android source and downloads
 
-Open `Android/` in Android Studio with SDK 35 and JDK 17, then run:
+Android source and signed APK releases moved to [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android). This Worker repository no longer contains Android source or provides APK downloads; build instructions are in the [new repository README](https://github.com/BOOMDEE/CanaryMCP-Android#english). To pair, enter the Worker root URL (not `/mcp`), a device label, and `PAIRING_SECRET`, then verify the device with a GitHub PAT. Send the pairing secret only to a trusted HTTPS Worker.
 
-```bash
-cd Android
-./gradlew assembleDebug
-```
-
-Enter the Worker root URL (do not append `/mcp`), a device label, and the pairing secret. Tap **GitHub login and pair device**, then enter the displayed code on GitHub. Next tap **GitHub login and create MCP token** and complete a separate authorization before connecting an MCP client. Debug emulator builds may use `http://10.0.2.2:8787`; release builds require HTTPS. The pairing secret is sent to that endpoint, so pair only with a Worker you control or fully trust.
 
 ## Sync categories
 

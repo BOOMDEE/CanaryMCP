@@ -3,7 +3,7 @@
 ## 需要什么
 
 - Node.js 22.12 或更新版本，用于 Worker、Vitest 5 与文档站。
-- Android Studio、JDK 17 和 Android SDK 35，用于构建 App；App 最低支持 Android 8.0（API 26）。动态配色从 Android 12 起可用。
+- Android Studio、JDK 17 和 Android SDK 35 仅在构建独立的 Android App 时需要；源码与 APK 下载位于 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)，最低支持 Android 8.0（API 26）。
 - Cloudflare Workers 与 D1 账号仅在部署 Worker 时需要。
 
 ## 本地启动 Worker
@@ -37,16 +37,10 @@ printf 'WEBHOOK_ENCRYPTION_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' |
 线上密钥必须另行生成并保存在 Cloudflare/GitHub secret 管理中。该 key 用 AES-GCM 加密 D1 中的 Webhook URL 与签名密钥；丢失后旧配置无法解密，轮换需要重新配置 Webhook。
 :::
 
-## 构建与启动 Android App
+## Android App 源码与下载
 
-用 Android Studio 打开仓库里的 `Android/` 工程，安装 SDK 35 和 JDK 17，再构建：
+Android App 源码和签名 APK Release 已迁至 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。本 Worker 仓库不再包含 Android 源码或提供 APK 下载；构建方式见[新仓库 README](https://github.com/BOOMDEE/CanaryMCP-Android#中文)。首次配对时，在 App 中填写 Worker 根 URL（不要追加 `/mcp`）、设备标签和 `PAIRING_SECRET`，再使用 GitHub PAT 完成设备验证；配对密钥只应发送给你信任的 HTTPS Worker。
 
-```bash
-cd Android
-./gradlew assembleDebug
-```
-
-模拟器 Debug 构建可使用 `http://10.0.2.2:8787` 连接本机 Worker；Release 构建强制 HTTPS。App 中填写 Worker 的根 URL（不要追加 `/mcp`）、设备标签与 `PAIRING_SECRET`，点按“GitHub 登录并配对设备”，再按屏幕提示在 GitHub 输入验证码。此后还要点按“GitHub 登录并生成 MCP 令牌”，再次完成独立授权才可连接 MCP。配对密钥会发给该地址；仅向你控制或充分信任的 Worker 配对。
 
 ## 选择数据并同步
 

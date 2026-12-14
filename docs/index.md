@@ -30,9 +30,10 @@ features:
 
 CanaryMCP 将 **Android 设备上下文** 与 **Cloudflare Remote MCP** 连接起来。七类上下文默认关闭，用户手动触发同步；屏幕、短信、文件、相机和代码动作另设独立开关。手机动作默认逐次审批；本机可切换自动允许，系统权限、文件选择器与相机界面仍须用户操作。
 
-::: warning 候选版本
-当前是可审阅的候选实现，不是已发布版本。生产 Cloudflare 服务、Android 真机端到端、Android Release 签名和分发政策检查尚未完成。
+::: tip 仓库拆分
+Worker/MCP 最新代码 tag 为 `v0.3.0`。Android 源码与 APK Release 已迁至 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)；旧 APK Release 历史已迁移到新仓库的 Releases 页面。
 :::
+
 
 ## 这个项目能做什么
 
@@ -58,7 +59,7 @@ CanaryMCP 不做后台上下文定时同步、位置轨迹、通讯录/通知读
 
 ## 项目状态
 
-`v0.2.0` 已于 2026-11-14 公开发布；当前候选为 `0.2.1`，拟议 Release tag 为 `v0.2.1`。候选 APK 和 Release 尚待审阅；公开发布前仍须完成 `PRE-RELEASE-CHECKLIST.md` 中的阻塞项，并审查确切 tag、完整 notes 与附件清单。
+Worker 最新代码 tag 为 `v0.3.0`（2026-12-13）。Android `v0.2.0`、`v0.2.1` 与 `v0.3.0` 历史 Release 已迁至 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android/releases)；本仓库不再提供 Android APK 下载。
 
 ## 官方资料
 

@@ -2,7 +2,7 @@
 
 ## Repository layout
 
-`src/` contains the Worker API, MCP server, validation, and storage code. `migrations/` has versioned D1 SQL; migration 0002 adds context categories and webhook tables, migration 0009 binds OAuth authorization codes to a GitHub numeric user ID, and migration 0010 expands the phone-action allowlist. `Android/` is the Kotlin/Compose app, and `docs/` is the VitePress bilingual site. `.github/workflows/ci.yml` runs worker checks, Wrangler dry run, docs build, and Android Debug build. `.github/workflows/deploy-worker.yml` is a manually triggered Cloudflare deployment.
+`src/` contains the Worker API, MCP server, validation, and storage code. `migrations/` has versioned D1 SQL; migration 0002 adds context categories and webhook tables, migration 0009 binds OAuth authorization codes to a GitHub numeric user ID, and migration 0010 expands the phone-action allowlist. The Android source and APK releases are in [`BOOMDEE/CanaryMCP-Android`](https://github.com/BOOMDEE/CanaryMCP-Android); `docs/` is the VitePress bilingual site. `.github/workflows/ci.yml` runs Worker checks, Wrangler dry run, and docs build; Android CI runs in the app repository. `.github/workflows/deploy-worker.yml` is a manually triggered Cloudflare deployment.
 
 ## Worker and D1
 
@@ -35,10 +35,10 @@ The default build output is `docs/.vitepress/dist`. Chinese is rooted at `/`; En
 
 ## Verification and gaps
 
-The project requires Node.js 22.12+ (Vitest 5 requirement). Checks cover dependency audit, Worker TypeScript, unit tests, Wrangler dry-run, local D1 migrations, static documentation generation, and Android Debug compilation when an Android SDK is available. Unit tests do not prove production Cloudflare integration, real-device permission grant/deny/revoke flows, MCP client interoperability, or receiver-side webhook signature validation.
+The project requires Node.js 22.12+ (Vitest 5 requirement). Checks cover dependency audit, Worker TypeScript, unit tests, Wrangler dry-run, local D1 migrations, and static documentation generation. Android CI runs in the standalone app repository. Unit tests do not prove production Cloudflare integration, real-device permission grant/deny/revoke flows, MCP client interoperability, or receiver-side webhook signature validation.
 
-The current build environment does not expose an Android SDK through `ANDROID_HOME`/`ANDROID_SDK_ROOT`; Android Debug compilation requires a configured SDK 35. No real-device test has been run. Public release still requires a final privacy and data-processing notice, a support and private security-reporting route, accessibility-service distribution-policy review, Cloudflare edge protection against distributed login abuse, and final artifact review. The application limits GitHub login starts to eight per source IP per 15-minute window and the old `/v1/pair` endpoint returns `410`.
+Android source and APK release history are maintained at [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android). Real-device testing and distribution-policy status are documented per app release. The Worker limits GitHub login starts to eight per source IP per 15-minute window and the old `/v1/pair` endpoint returns `410`.
 
-## Candidate release
+## Release record
 
-`v0.2.0` was publicly released on 2026-11-14. The current candidate is `v0.2.1` (Android `versionCode 3`, `versionName 0.2.1`), with proposed tag `v0.2.1`; no tag or corresponding GitHub Release has been created. A signed candidate APK does not demonstrate real-device or production integration testing. Resolve the blockers in `PRE-RELEASE-CHECKLIST.md`, then review the exact tag, complete notes, and attachment list before public release.
+The latest Worker code tag is `v0.3.0` (2026-12-13). Android APK downloads and historical releases are at [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases); releases in this repository are drafts and no longer provide APK downloads.
