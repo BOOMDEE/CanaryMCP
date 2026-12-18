@@ -32,6 +32,12 @@ A lost production encryption key makes existing encrypted destinations unreadabl
 Android source and signed APK releases moved to [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android). This Worker repository no longer contains Android source or provides APK downloads; build instructions are in the [new repository README](https://github.com/BOOMDEE/CanaryMCP-Android#english). To pair, enter the Worker root URL (not `/mcp`), a device label, and `PAIRING_SECRET`, then verify the device with a GitHub PAT. Send the pairing secret only to a trusted HTTPS Worker.
 
 
+## Optional VoidID sign-in
+
+The VoidID entry appears only when the Worker has `VOIDNEXUS_ISSUER`, `VOIDNEXUS_HEALTH_URL`, the OAuth client ID/secret, and the exact callback URI configured, and its server-side health and OIDC-discovery checks pass. The Worker calls VoidNexus server-to-server, so browser CORS does not determine availability. This draft does not change Wrangler production configuration; before production enablement, a maintainer must register the Worker callback with VoidNexus and place the real client secret in Worker secret storage.
+
+An unpaired phone still requires the pairing secret; its VoidID must already be explicitly linked to a GitHub owner. A paired user must re-submit a GitHub PAT matching the device's current owner, complete VoidID sign-in, review the subject and GitHub account, then tap **Confirm link**. Email is shown only as a review hint and is never used to match identities. Cancel leaves the device owner, device token, and MCP token unchanged. See the [API reference](/en/guide/api-reference) for endpoint details.
+
 ## Sync categories
 
 All seven categories are off by default. Enable only what you need, then tap “Sync enabled data.” There is no scheduled background collection. Each device/category stores one latest snapshot, which becomes unreadable after seven days and is physically cleaned daily. See [Android app](/en/guide/android-app) for scope and permission details.

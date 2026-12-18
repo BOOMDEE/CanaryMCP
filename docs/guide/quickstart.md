@@ -42,6 +42,12 @@ printf 'WEBHOOK_ENCRYPTION_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' |
 Android App 源码和签名 APK Release 已迁至 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。本 Worker 仓库不再包含 Android 源码或提供 APK 下载；构建方式见[新仓库 README](https://github.com/BOOMDEE/CanaryMCP-Android#中文)。首次配对时，在 App 中填写 Worker 根 URL（不要追加 `/mcp`）、设备标签和 `PAIRING_SECRET`，再使用 GitHub PAT 完成设备验证；配对密钥只应发送给你信任的 HTTPS Worker。
 
 
+## VoidID 登录（可选）
+
+VoidID 入口只会在 Worker 配齐 `VOIDNEXUS_ISSUER`、`VOIDNEXUS_HEALTH_URL`、OAuth client ID/secret、精确 callback URI，且服务端健康检查与 OIDC discovery 验证成功时显示。Worker 会服务端请求 VoidNexus，因此浏览器 CORS 不参与可用性判断。Draft PR 不改 Wrangler 生产配置；生产启用前，须由维护者在 VoidNexus 登记该 Worker 的 callback，并在 Worker secret 管理中配置真实 client secret。
+
+未配对手机仍需要配对密钥；首次 VoidID 登录会查找已显式绑定到 GitHub owner 的 VoidID。已配对用户必须重新提交与当前设备 owner 匹配的 GitHub PAT，完成 VoidID 登录后再核对 subject 和 GitHub 账号并点按“确认关联”。邮箱只作显示核对，不参与身份匹配；取消不会变更设备 owner、设备令牌或 MCP 令牌。操作细节见 [API 参考](/guide/api-reference)。
+
 ## 选择数据并同步
 
 每个类别开关默认关闭。按需在 App 中打开某类后，单独点按“同步已授权数据”；没有后台定时任务。关闭类别会尽力删除对应的云端快照，七天后快照不再可读并由每日 Cron 物理清理。
