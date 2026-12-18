@@ -16,6 +16,11 @@ export interface Env {
   WEBHOOK_ENCRYPTION_KEY?: string;
   GITHUB_OAUTH_CLIENT_ID?: string;
   MCP_ALLOWED_ORIGINS?: string;
+  VOIDNEXUS_ISSUER?: string;
+  VOIDNEXUS_HEALTH_URL?: string;
+  VOIDNEXUS_CLIENT_ID?: string;
+  VOIDNEXUS_CLIENT_SECRET?: string;
+  VOIDNEXUS_REDIRECT_URI?: string;
 }
 
 export interface DeviceRecord {

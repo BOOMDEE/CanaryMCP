@@ -6,6 +6,7 @@ import { ACTIONS, resultWithinLimit, validateActionRequest, validateActionResult
 import { decryptWebhookConfig, encryptWebhookConfig, signWebhookBody } from "./security.js";
 import { handleGitHubAuthPoll, handleGitHubAuthStart, handleGitHubPatAuth, handleLegacyPairEndpoint } from "./github-auth.js";
 import { handleOAuthAuthorize, handleOAuthDeviceApprove, handleOAuthPoll, handleOAuthRegistration, handleOAuthToken, oauthMetadata, resourceMetadata } from "./oauth.js";
+import { handleGitHubReauth, handleVoidNexusCallback, handleVoidNexusLinkConfirm, handleVoidNexusLinkStart, handleVoidNexusPairConfirm, handleVoidNexusPairStart, handleVoidNexusProviders, handleVoidNexusStatus } from "./voidnexus-auth.js";
 import { isContextCategory, validateContextInput, validateWebhookConfiguration, validateWebhookMessage } from "./validation.js";
 import { CONTEXT_CATEGORIES, type ContextCategory, type Env } from "./types.js";
 
@@ -524,6 +525,29 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
       return json({ error: "database_unavailable" }, 503);
     }
   }
+  if (url.pathname === "/v1/auth/providers") return handleVoidNexusProviders(request, env);
+  if (url.pathname === "/v1/auth/github/reauth") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleGitHubReauth(request, env);
+  }
+  if (url.pathname === "/v1/auth/voidnexus/link/start") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleVoidNexusLinkStart(request, env);
+  }
+  if (url.pathname === "/v1/auth/voidnexus/pair/start") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleVoidNexusPairStart(request, env);
+  }
+  if (url.pathname === "/v1/auth/voidnexus/callback") return handleVoidNexusCallback(request, env);
+  if (url.pathname === "/v1/auth/voidnexus/status") return handleVoidNexusStatus(request, env);
+  if (url.pathname === "/v1/auth/voidnexus/link/confirm") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleVoidNexusLinkConfirm(request, env);
+  }
+  if (url.pathname === "/v1/auth/voidnexus/pair/confirm") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleVoidNexusPairConfirm(request, env);
+  }
   if (url.pathname === "/.well-known/oauth-authorization-server") {
     if (request.method !== "GET") return methodNotAllowed("GET");
     return oauthMetadata(url);
@@ -668,6 +692,10 @@ export default {
         env.DB.prepare("DELETE FROM webhook_rate_limits WHERE bucket_start <= ?1")
           .bind(Math.floor(Date.now() / 1000) - 24 * 60 * 60).run(),
         env.DB.prepare("DELETE FROM github_auth_sessions WHERE expires_at <= ?1")
+          .bind(now).run(),
+        env.DB.prepare("DELETE FROM github_reauth_proofs WHERE expires_at <= ?1")
+          .bind(now).run(),
+        env.DB.prepare("DELETE FROM voidnexus_auth_sessions WHERE expires_at <= ?1")
           .bind(now).run(),
         env.DB.prepare("DELETE FROM github_auth_rate_limits WHERE bucket_start <= ?1")
           .bind(Math.floor(Date.now() / 1000) - 24 * 60 * 60).run(),
