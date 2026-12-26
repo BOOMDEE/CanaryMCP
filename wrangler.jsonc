@@ -15,7 +15,7 @@
     {
       "binding": "DB",
       "database_name": "canary-mcp-db",
-      "database_id": "00000000-0000-0000-0000-000000000001",
+      "database_id": "cb6859b8-9c4d-46e9-a50b-418625029a04",
       "migrations_dir": "migrations"
     }
   ],
