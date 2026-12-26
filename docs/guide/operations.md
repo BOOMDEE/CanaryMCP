@@ -27,7 +27,7 @@ npm run dev
 
 动态 OAuth 客户端由 `0008_oauth_abuse_limits.sql` 增加 `last_used_at`。每次注册、授权和授权码兑换都会刷新它；每日 Cron 回收 180 天未使用且没有未过期 session/code 的客户端。回收后客户端需重新注册和授权；活跃授权不会被回收。旧行的空 `last_used_at` 回退到 `created_at`，因此不会与已应用的旧 schema 产生冲突。
 
-线上 GitHub Actions 需要变量 `CLOUDFLARE_ACCOUNT_ID` 和 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`（仅用于 Remote MCP OAuth），密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 和 `WEBHOOK_ENCRYPTION_KEY`。GitHub OAuth App 需启用 Device Flow；无需配置全局 GitHub 用户白名单。API Token 应只授予所需 Workers Scripts Edit 与 D1 Edit 权限。生产 `WEBHOOK_ENCRYPTION_KEY` 请用安全密码生成器产生 32 bytes 并 base64url 编码后，作为 GitHub Secret 添加；不可使用本地示例占位符。Cloudflare 官方：[Workers secrets](https://developers.cloudflare.com/workers/configuration/secrets/)。
+线上 GitHub Actions 需要变量 `CLOUDFLARE_ACCOUNT_ID` 和 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`（仅用于 Remote MCP OAuth），密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 和 `WEBHOOK_ENCRYPTION_KEY`。可选的 VoidNexus OIDC 配置来自 Actions variables `VOIDNEXUS_ISSUER`、`VOIDNEXUS_HEALTH_URL`、`VOIDNEXUS_CLIENT_ID`、`VOIDNEXUS_REDIRECT_URI`，以及 secret `VOIDNEXUS_CLIENT_SECRET`；必须全部配置，且 workflow 会校验固定端点、callback 路径、client ID 和 secret 长度。全空时部署不注入任何 OIDC 变量，也不触碰旧 secret；部分或 malformed 配置会在部署前失败。完整配置使用 Wrangler 4.173.1 的 `--secrets-file` 从 runner 上 0600 的临时 JSON 原子上传，成功或失败后都会删除，值不会写入仓库、日志或命令参数。保持 `keep_vars=false`，不依赖 Cloudflare 控制台普通变量。GitHub OAuth App 需启用 Device Flow；无需配置全局 GitHub 用户白名单。API Token 应只授予所需 Workers Scripts Edit 与 D1 Edit 权限。生产 `WEBHOOK_ENCRYPTION_KEY` 请用安全密码生成器产生 32 bytes 并 base64url 编码后，作为 GitHub Secret 添加；不可使用本地示例占位符。Cloudflare 官方：[Workers secrets](https://developers.cloudflare.com/workers/configuration/secrets/)。
 
 ## 文档站开发
 

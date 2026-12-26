@@ -39,6 +39,11 @@ jobs:
           PAIRING_SECRET: ${{ secrets.CANARYMCP_PAIRING_SECRET }}
           WEBHOOK_KEY: ${{ secrets.WEBHOOK_ENCRYPTION_KEY }}
           GITHUB_CLIENT_ID: ${{ vars.CANARYMCP_GITHUB_OAUTH_CLIENT_ID }}
+          VOIDNEXUS_ISSUER: ${{ vars.VOIDNEXUS_ISSUER }}
+          VOIDNEXUS_HEALTH_URL: ${{ vars.VOIDNEXUS_HEALTH_URL }}
+          VOIDNEXUS_CLIENT_ID: ${{ vars.VOIDNEXUS_CLIENT_ID }}
+          VOIDNEXUS_REDIRECT_URI: ${{ vars.VOIDNEXUS_REDIRECT_URI }}
+          VOIDNEXUS_CLIENT_SECRET: ${{ secrets.VOIDNEXUS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           test -n "${CLOUDFLARE_API_TOKEN:-}" || { echo "Missing CLOUDFLARE_API_TOKEN secret." >&2; exit 1; }
@@ -47,6 +52,10 @@ jobs:
           test "${#PAIRING_SECRET}" -ge 32 || { echo "CANARYMCP_PAIRING_SECRET must contain at least 32 characters." >&2; exit 1; }
           [[ "${WEBHOOK_KEY:-}" =~ ^[A-Za-z0-9_-]{43}$ ]] || { echo "WEBHOOK_ENCRYPTION_KEY must be 32 random bytes encoded as 43 base64url characters." >&2; exit 1; }
           test -n "${GITHUB_CLIENT_ID:-}" || { echo "Missing CANARYMCP_GITHUB_OAUTH_CLIENT_ID repository variable." >&2; exit 1; }
+          node --input-type=module <<'NODE'
+          import { validateOidcEnvironment } from './scripts/prepare-oidc-deploy.mjs';
+          validateOidcEnvironment(process.env);
+          NODE
 
       - name: Verify Worker and documentation
         run: npm run typecheck && npm test && npm run docs:build && npx wrangler deploy --dry-run
@@ -86,6 +95,18 @@ jobs:
             wrangler.jsonc > /tmp/wrangler.jsonc
           mv /tmp/wrangler.jsonc wrangler.jsonc
 
+      - name: Configure OIDC deployment artifacts
+        env:
+          VOIDNEXUS_ISSUER: ${{ vars.VOIDNEXUS_ISSUER }}
+          VOIDNEXUS_HEALTH_URL: ${{ vars.VOIDNEXUS_HEALTH_URL }}
+          VOIDNEXUS_CLIENT_ID: ${{ vars.VOIDNEXUS_CLIENT_ID }}
+          VOIDNEXUS_REDIRECT_URI: ${{ vars.VOIDNEXUS_REDIRECT_URI }}
+          VOIDNEXUS_CLIENT_SECRET: ${{ secrets.VOIDNEXUS_CLIENT_SECRET }}
+          OIDC_SECRET_FILE: ${{ runner.temp }}/canarymcp-oidc-secrets.json
+        run: |
+          set -euo pipefail
+          node scripts/prepare-oidc-deploy.mjs wrangler.jsonc "$OIDC_SECRET_FILE"
+
       - name: Apply D1 migrations
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -119,4 +140,19 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy
+          OIDC_SECRET_FILE: ${{ runner.temp }}/canarymcp-oidc-secrets.json
+        run: |
+          set -euo pipefail
+          if [ -f "$OIDC_SECRET_FILE" ]; then
+            npx wrangler deploy --secrets-file "$OIDC_SECRET_FILE"
+          else
+            npx wrangler deploy
+          fi
+
+      - name: Remove temporary OIDC secret file
+        if: ${{ always() }}
+        env:
+          OIDC_SECRET_FILE: ${{ runner.temp }}/canarymcp-oidc-secrets.json
+        run: |
+          set -euo pipefail
+          rm -f -- "$OIDC_SECRET_FILE"
