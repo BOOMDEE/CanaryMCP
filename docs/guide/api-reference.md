@@ -30,6 +30,7 @@ Android 配对只发送六位 Base32 DeviceID 与设备标签，不需要 GitHub
 | `GET /v1/actions/{requestId}` | `mcpToken` | 查询动作状态；终态请求读取时原子删除，结果仅返回一次。 |
 | `GET /v1/device/actions/next` | `deviceToken` | 手机取出最早的未过期请求；可用逗号分隔的 `actions` query 参数缩小动作类型范围，不授予权限。 |
 | `POST /v1/device/actions/{requestId}/result` | `deviceToken` | 手机提交 completed/denied/failed 结果；只接受动作专属 schema。 |
+| `POST /v1/device/actions/{requestId}/screenshot` | `deviceToken` | 仅对应设备当前未过期 pending 的 `screen.capture` 可上传原始 JPEG；最多 1 MiB，Worker 随机生成私有 R2 key。 |
 | `POST /mcp` | `mcpToken` | MCP 工具读取快照、排队受限手机动作，或向已配置 Webhook 发送文字。 |
 
 标准认证头：
@@ -103,6 +104,8 @@ Content-Type: application/json
 | `screen.read`、`screen.back`、`screen.home` | `{}` | 屏幕读取最多返回当前活动窗口 100 个无障碍节点。 |
 | `screen.tap` | `x`, `y` | 整数坐标按屏幕宽/高归一化，范围 0–10000。 |
 | `screen.swipe` | `startX`, `startY`, `endX`, `endY`, `durationMs` | 坐标 0–10000；时长 100–1500 ms。 |
+| `screen.gesture` | `points` | 2–32 个 `{x,y,tMs}`；坐标 0–10000，首点 `tMs=0`，严格递增，末点不超过 2000 ms。 |
+| `screen.capture` | `{}` | Android 上传 JPEG；结果仅含 `assetId`、`r2://` URI、MIME、尺寸和字节数，不接收 base64。 |
 | `screen.type` | `text` | 1–500 字符；仅写入非密码的当前输入焦点。 |
 | `sms.read` | `limit`（1–20），可选 `address` | 最多 20 条；结果按 schema 校验。 |
 | `sms.send` | `address`, `text` | 号码 5–40 字符；正文 1–1600 字符。始终审批时显示完整号码与正文。 |
@@ -112,6 +115,8 @@ Content-Type: application/json
 | `code.run` | `code` | 最多 4,000 UTF‑8 字节的内联 JavaScript；Rhino 限制 100,000 条指令、2 秒运行和 4,000 字节输出，不暴露 Java/Android、文件、网络或原生桥接。没有独立硬内存配额，仅应运行可信代码。 |
 
 `202` 返回 `{requestId, action, status: "pending", createdAt, expiresAt}`。MCP 用 `GET /v1/actions/{requestId}` 查询，状态可为 `pending`、`completed`、`denied`、`failed` 或 `expired`；读取终态时原子删除请求行，成功结果仅返回一次。手机可用 `GET /v1/device/actions/next?actions=file.read,file.write,camera.capture,code.run` 按动作组轮询；不带参数时返回任一最早请求，未知/重复过滤项返回 `400 invalid_action_filter`。手机以 `POST /v1/device/actions/{requestId}/result` 回传结果，Worker 按动作专属 schema 和 32 KiB JSON 总大小校验。MCP 工具包括 `request_phone_file_read`、`request_phone_file_write`、`request_phone_camera_capture` 和 `run_phone_javascript`。动作参数和结果以 D1 JSON 临时存储：未处理参数在轮询、后续请求或五分钟 Cron 清理时删除；未消费结果正文约 10–15 分钟后清除，队列行 24 小时后清理。
+
+截图完成结果可通过 `get_phone_action_result` 读取元数据；随后 MCP `get_phone_screenshot({assetId})` 会校验绑定设备与 24 小时 TTL，并以 MCP image content 返回私有 R2 对象。不会返回底层公开 URL；截图资产由 Cron 同时删除 R2 对象和 D1 metadata。Android 配套实现将在独立 Android 仓库完成。
 
 ## 快照与设备删除
 
