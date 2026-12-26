@@ -13,6 +13,7 @@ const REAUTH_TTL_SECONDS = 5 * 60;
 const PROVIDER_TIMEOUT_MS = 3_000;
 const OIDC_TIMEOUT_MS = 8_000;
 const MAX_JSON_BYTES = 8 * 1024;
+const SUPPORTED_ID_TOKEN_ALGS = ["RS256", "EdDSA"] as const;
 const EXPECTED_ISSUER = "https://account.boomdee.dpdns.org/api/auth";
 const EXPECTED_HEALTH_URL = "https://account.boomdee.dpdns.org/api/health";
 const CALLBACK_PATH = "/v1/auth/voidnexus/callback";
@@ -224,7 +225,8 @@ async function checkProvider(env: Env, requestOrigin: string): Promise<ProviderC
     !Array.isArray(metadata.grant_types_supported) || !metadata.grant_types_supported.includes("authorization_code") ||
     !Array.isArray(metadata.token_endpoint_auth_methods_supported) || !metadata.token_endpoint_auth_methods_supported.includes("client_secret_basic") ||
     !Array.isArray(metadata.code_challenge_methods_supported) || !metadata.code_challenge_methods_supported.includes("S256") ||
-    !Array.isArray(metadata.id_token_signing_alg_values_supported) || !metadata.id_token_signing_alg_values_supported.includes("EdDSA")
+    !Array.isArray(metadata.id_token_signing_alg_values_supported) ||
+    !metadata.id_token_signing_alg_values_supported.some((alg) => SUPPORTED_ID_TOKEN_ALGS.includes(alg as (typeof SUPPORTED_ID_TOKEN_ALGS)[number]))
   ) return null;
 
   return {
@@ -421,6 +423,27 @@ function callbackPage(ok: boolean): Response {
     : html(400, "VoidID sign-in incomplete", "The sign-in could not be completed. Return to CanaryMCP and try again.");
 }
 
+function isVerificationJwk(value: unknown, alg: (typeof SUPPORTED_ID_TOKEN_ALGS)[number]): value is Record<string, unknown> & JsonWebKey {
+  if (!isObject(value) || (value.alg !== undefined && value.alg !== alg) ||
+    (value.use !== undefined && value.use !== "sig") ||
+    (value.key_ops !== undefined && (!Array.isArray(value.key_ops) || value.key_ops.length !== 1 || value.key_ops[0] !== "verify")) ||
+    ["d", "p", "q", "dp", "dq", "qi", "oth", "k"].some((field) => field in value)) return false;
+
+  if (alg === "EdDSA") {
+    if (value.kty !== "OKP" || value.crv !== "Ed25519" || typeof value.x !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(value.x)) return false;
+    try { return fromBase64Url(value.x).byteLength === 32; } catch { return false; }
+  }
+
+  if (value.kty !== "RSA" || typeof value.n !== "string" || typeof value.e !== "string" || value.e !== "AQAB" ||
+    !/^[A-Za-z0-9_-]+$/u.test(value.n) || value.n.length > 1366) return false;
+  try {
+    const modulusBytes = fromBase64Url(value.n).byteLength;
+    return modulusBytes >= 256 && modulusBytes <= 1024;
+  } catch {
+    return false;
+  }
+}
+
 async function verifyIdToken(idToken: string, checked: ProviderCheck, nonce: string): Promise<OidcIdentity | null> {
   if (idToken.length > 16 * 1024) return null;
   const parts = idToken.split(".");
@@ -433,23 +456,38 @@ async function verifyIdToken(idToken: string, checked: ProviderCheck, nonce: str
   } catch {
     return null;
   }
-  if (!isObject(header) || !isObject(claims) || header.alg !== "EdDSA" || typeof header.kid !== "string" || !noControl(header.kid, 256)) return null;
+  if (!isObject(header) || !isObject(claims) || !onlyKeys(header, ["alg", "kid", "typ"]) ||
+    (header.typ !== undefined && header.typ !== "JWT") ||
+    (header.alg !== "RS256" && header.alg !== "EdDSA") ||
+    !checked.metadata.id_token_signing_alg_values_supported.includes(header.alg) ||
+    typeof header.kid !== "string" || !noControl(header.kid, 256)) return null;
+  const alg = header.alg;
   const keysResponse = await fetchJson(checked.metadata.jwks_uri, { method: "GET", headers: { accept: "application/json", "cache-control": "no-cache" } }, OIDC_TIMEOUT_MS);
   if (!keysResponse.ok || !isObject(keysResponse.data) || !Array.isArray(keysResponse.data.keys)) return null;
-  const jwk = keysResponse.data.keys.find((key: unknown) =>
-    isObject(key) && key.kid === header.kid && key.kty === "OKP" && key.crv === "Ed25519" &&
-    (key.alg === undefined || key.alg === "EdDSA") && (key.use === undefined || key.use === "sig") &&
-    (key.key_ops === undefined || (Array.isArray(key.key_ops) && key.key_ops.includes("verify"))),
-  );
-  if (!isObject(jwk)) return null;
+  const matchingKids = keysResponse.data.keys.filter((key: unknown) => isObject(key) && key.kid === header.kid);
+  if (matchingKids.length !== 1 || !isVerificationJwk(matchingKids[0], alg)) return null;
+  const jwk = matchingKids[0];
   let validSignature = false;
   try {
-    const publicKey = await crypto.subtle.importKey("jwk", jwk as JsonWebKey, { name: "Ed25519" }, false, ["verify"]);
+    const importAlgorithm = alg === "RS256"
+      ? { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }
+      : { name: "Ed25519" };
+    const publicKey = await crypto.subtle.importKey("jwk", jwk as JsonWebKey, importAlgorithm, false, ["verify"]);
+    const modulusLength = alg === "RS256" ? (publicKey.algorithm as { modulusLength?: unknown }).modulusLength : undefined;
     const signatureBytes = fromBase64Url(parts[2]!);
+    if (alg === "RS256") {
+      if (typeof modulusLength !== "number" || !Number.isInteger(modulusLength) || modulusLength < 2048 || modulusLength > 8192 ||
+        signatureBytes.byteLength !== Math.ceil(modulusLength / 8)) return null;
+    }
     const signature = new Uint8Array(signatureBytes.byteLength);
     signature.set(signatureBytes);
     const message = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
-    validSignature = await crypto.subtle.verify({ name: "Ed25519" }, publicKey, signature as unknown as BufferSource, message as unknown as BufferSource);
+    validSignature = await crypto.subtle.verify(
+      alg === "RS256" ? { name: "RSASSA-PKCS1-v1_5" } : { name: "Ed25519" },
+      publicKey,
+      signature as unknown as BufferSource,
+      message as unknown as BufferSource,
+    );
   } catch {
     return null;
   }

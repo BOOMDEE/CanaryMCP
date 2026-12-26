@@ -80,11 +80,18 @@ let db: D1Database;
 let localDb: LocalD1;
 let env: Env;
 let originalFetch: typeof globalThis.fetch;
-let signingKey: CryptoKey;
-let publicJwk: JsonWebKey & { kid: string; alg: string; use: string };
+type TestAlg = "RS256" | "EdDSA";
+type TestJwk = JsonWebKey & { kid: string; alg: string; use: string };
+let signingKeys = new Map<string, CryptoKey>();
+let publicJwks = new Map<string, TestJwk>();
+let jwksKeys: unknown[] = [];
+let activeAlgorithm: TestAlg = "EdDSA";
+let activeKid = "ed-key-1";
 let githubUserId = OWNER_1;
 let oidcIdentity = { sub: "void-subject-one", email: "shared@example.test", name: "VoidID User" };
 let tokenClaimsOverride: Record<string, unknown> = {};
+let tokenHeaderOverride: Record<string, unknown> = {};
+let omitTokenSignature = false;
 let healthStatus = 200;
 let healthRedirect = false;
 let discoveryOverride: Record<string, unknown> | null = null;
@@ -105,7 +112,8 @@ function b64url(value: Uint8Array): string {
 
 async function makeIdToken(nonce: string): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  const header = b64url(new TextEncoder().encode(JSON.stringify({ alg: "EdDSA", kid: "test-key-1" })));
+  const header = b64url(new TextEncoder().encode(JSON.stringify({ alg: activeAlgorithm, kid: activeKid, ...tokenHeaderOverride })));
+  tokenHeaderOverride = {};
   const claims = {
     iss: ISSUER,
     sub: oidcIdentity.sub,
@@ -120,8 +128,14 @@ async function makeIdToken(nonce: string): Promise<string> {
   tokenClaimsOverride = {};
   const payload = b64url(new TextEncoder().encode(JSON.stringify(claims)));
   const input = new TextEncoder().encode(`${header}.${payload}`);
-  const signature = await crypto.subtle.sign({ name: "Ed25519" }, signingKey, input);
-  return `${header}.${payload}.${b64url(new Uint8Array(signature))}`;
+  const signingKey = signingKeys.get(activeKid);
+  if (!signingKey) throw new Error(`No test signing key for ${activeKid}`);
+  const signature = activeAlgorithm === "RS256"
+    ? await crypto.subtle.sign({ name: "RSASSA-PKCS1-v1_5" }, signingKey, input)
+    : await crypto.subtle.sign({ name: "Ed25519" }, signingKey, input);
+  const signaturePart = omitTokenSignature ? "" : b64url(new Uint8Array(signature));
+  omitTokenSignature = false;
+  return `${header}.${payload}.${signaturePart}`;
 }
 
 function request(path: string, init?: RequestInit): Promise<Response> {
@@ -170,20 +184,38 @@ async function finishOidc(authorizationUrl: string, sessionId: string) {
   };
 }
 
+async function runTokenFlow(): Promise<{ callbackStatus: number; authStatus: string }> {
+  const started = await startLink(DEVICE_TOKEN_1, "github_pat_owner_one_1234567890");
+  if (started.response.status !== 201 || !started.body.sessionId || !started.body.authorizationUrl) {
+    throw new Error(`OIDC start failed (${started.response.status})`);
+  }
+  const flow = await finishOidc(started.body.authorizationUrl, started.body.sessionId);
+  const status = await flow.status.json() as { status: string };
+  return { callbackStatus: flow.response.status, authStatus: status.status };
+}
+
 async function confirmLink(sessionId: string, token: string, confirmed = true) {
   return request("/v1/auth/voidnexus/link/confirm", post("/v1/auth/voidnexus/link/confirm", { sessionId, confirmed }, token));
 }
 
+async function expectTokenFlow(authenticated: boolean): Promise<void> {
+  const result = await runTokenFlow();
+  expect(result).toEqual(authenticated
+    ? { callbackStatus: 200, authStatus: "authenticated" }
+    : { callbackStatus: 400, authStatus: "error" });
+}
+
 beforeAll(async () => {
   originalFetch = globalThis.fetch;
-  const pair = await crypto.subtle.generateKey({ name: "Ed25519" } as AlgorithmIdentifier, true, ["sign", "verify"]) as CryptoKeyPair;
-  signingKey = pair.privateKey;
-  publicJwk = {
-    ...await crypto.subtle.exportKey("jwk", pair.publicKey),
-    kid: "test-key-1",
-    alg: "EdDSA",
-    use: "sig",
-  };
+  const edPair = await crypto.subtle.generateKey({ name: "Ed25519" } as AlgorithmIdentifier, true, ["sign", "verify"]) as CryptoKeyPair;
+  const edJwk = { ...await crypto.subtle.exportKey("jwk", edPair.publicKey), kid: "ed-key-1", alg: "EdDSA", use: "sig" } as TestJwk;
+  const rsaPair = await crypto.subtle.generateKey({
+    name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256",
+  }, true, ["sign", "verify"]) as CryptoKeyPair;
+  const rsaJwk = { ...await crypto.subtle.exportKey("jwk", rsaPair.publicKey), kid: "rsa-key-1", alg: "RS256", use: "sig" } as TestJwk;
+  signingKeys = new Map([["ed-key-1", edPair.privateKey], ["rsa-key-1", rsaPair.privateKey]]);
+  publicJwks = new Map([[edJwk.kid, edJwk], [rsaJwk.kid, rsaJwk]]);
+  jwksKeys = [edJwk, rsaJwk];
 
   localDb = new LocalD1();
   db = localDb as unknown as D1Database;
@@ -219,7 +251,7 @@ beforeAll(async () => {
         grant_types_supported: ["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported: ["client_secret_basic"],
         code_challenge_methods_supported: ["S256"],
-        id_token_signing_alg_values_supported: ["EdDSA"],
+        id_token_signing_alg_values_supported: ["RS256", "EdDSA"],
       };
       return jsonResponse(discoveryOverride ? { ...metadata, ...discoveryOverride } : metadata);
     }
@@ -232,7 +264,7 @@ beforeAll(async () => {
       const idToken = await makeIdToken(tokenForm.get("code_verifier") ? currentNonce : "");
       return jsonResponse({ access_token: "oidc-access-token-abcdefghijklmnopqrstuvwxyz", id_token: idToken });
     }
-    if (url === `${ISSUER}/jwks`) return jsonResponse({ keys: [publicJwk] });
+    if (url === `${ISSUER}/jwks`) return jsonResponse({ keys: jwksKeys });
     if (url === `${ISSUER}/oauth2/userinfo`) return jsonResponse({ sub: oidcIdentity.sub, name: oidcIdentity.name, email: oidcIdentity.email });
     throw new Error(`Unexpected outbound fetch: ${url}`);
   }) as typeof globalThis.fetch;
@@ -376,5 +408,88 @@ describe("VoidNexus integration and compatibility", () => {
     expect(issued.deviceToken).toMatch(/^[A-Za-z0-9_-]{32,128}$/u);
     expect(issued.githubUser.id).toBe(OWNER_1);
     expect(await db.prepare("SELECT COUNT(*) AS count FROM devices WHERE id = ?1").bind(issued.deviceId).first<{ count: number }>()).toEqual({ count: 1 });
+  });
+
+  it("verifies only advertised RS256/EdDSA keys and fails closed across JWKS rotations", async () => {
+    githubUserId = OWNER_1;
+    oidcIdentity = { sub: "algorithm-compatibility-subject", email: "shared@example.test", name: "Algorithm Test" };
+    discoveryOverride = null;
+    jwksKeys = [publicJwks.get("ed-key-1"), publicJwks.get("rsa-key-1")];
+
+    activeAlgorithm = "EdDSA";
+    activeKid = "ed-key-1";
+    await expectTokenFlow(true);
+
+    activeAlgorithm = "RS256";
+    activeKid = "rsa-key-1";
+    await expectTokenFlow(true);
+
+    // VoidNexus' public JWKS omits optional use/key_ops; the key type and fixed verifier still bind usage.
+    const { use: _edUse, ...edJwkWithoutUse } = publicJwks.get("ed-key-1")!;
+    const { use: _rsaUse, ...rsaJwkWithoutUse } = publicJwks.get("rsa-key-1")!;
+    jwksKeys = [edJwkWithoutUse, rsaJwkWithoutUse];
+    activeAlgorithm = "EdDSA";
+    activeKid = "ed-key-1";
+    await expectTokenFlow(true);
+    activeAlgorithm = "RS256";
+    activeKid = "rsa-key-1";
+    await expectTokenFlow(true);
+
+    const rotatedPair = await crypto.subtle.generateKey({
+      name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256",
+    }, true, ["sign", "verify"]) as CryptoKeyPair;
+    const rotatedJwk = { ...await crypto.subtle.exportKey("jwk", rotatedPair.publicKey), kid: "rsa-key-2", alg: "RS256", use: "sig" } as TestJwk;
+    signingKeys.set(rotatedJwk.kid, rotatedPair.privateKey);
+    publicJwks.set(rotatedJwk.kid, rotatedJwk);
+    activeKid = rotatedJwk.kid;
+    jwksKeys = [publicJwks.get("rsa-key-1"), rotatedJwk];
+    await expectTokenFlow(true);
+
+    // Once the old key leaves the issuer's current JWKS, its signed token is no longer trusted.
+    activeKid = "rsa-key-1";
+    jwksKeys = [rotatedJwk];
+    await expectTokenFlow(false);
+
+    // A valid signature with an unrecognized kid, duplicate kid, wrong kty, or conflicting JWK alg fails closed.
+    activeKid = "rsa-key-2";
+    jwksKeys = [rotatedJwk];
+    tokenHeaderOverride = { kid: "unknown-rsa-key" };
+    await expectTokenFlow(false);
+    jwksKeys = [rotatedJwk, { ...rotatedJwk }];
+    await expectTokenFlow(false);
+    jwksKeys = [{ ...publicJwks.get("ed-key-1")!, kid: "rsa-key-2" }];
+    await expectTokenFlow(false);
+    jwksKeys = [{ ...rotatedJwk, alg: "EdDSA" }];
+    await expectTokenFlow(false);
+    jwksKeys = [{ ...rotatedJwk, use: "enc" }];
+    await expectTokenFlow(false);
+    jwksKeys = [{ ...rotatedJwk, key_ops: ["verify", "sign"] }];
+    await expectTokenFlow(false);
+    jwksKeys = [{ ...rotatedJwk, key_ops: "verify" }];
+    await expectTokenFlow(false);
+
+    // Header values cannot select another verifier or inject a key/critical extension.
+    jwksKeys = [rotatedJwk];
+    omitTokenSignature = true;
+    await expectTokenFlow(false);
+    for (const alg of ["none", "HS256", "PS256", "rs256"]) {
+      tokenHeaderOverride = { alg };
+      await expectTokenFlow(false);
+    }
+    tokenHeaderOverride = { jwk: rotatedJwk };
+    await expectTokenFlow(false);
+    tokenHeaderOverride = { crit: ["b64"] };
+    await expectTokenFlow(false);
+
+    // The header algorithm must also be declared by the fixed issuer's discovery document.
+    discoveryOverride = { id_token_signing_alg_values_supported: ["EdDSA"] };
+    await expectTokenFlow(false);
+    activeAlgorithm = "EdDSA";
+    activeKid = "ed-key-1";
+    jwksKeys = [edJwkWithoutUse];
+    await expectTokenFlow(true);
+    discoveryOverride = { id_token_signing_alg_values_supported: ["none", "HS256"] };
+    expect(await (await request("/v1/auth/providers")).json()).toEqual({ providers: [] });
+    discoveryOverride = null;
   });
 });

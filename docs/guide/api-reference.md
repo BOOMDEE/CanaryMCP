@@ -81,6 +81,8 @@ Content-Type: application/json
 
 `GET /v1/auth/providers` 只在必需 secret 与 callback URI 有效，且 Worker 服务端探测 `https://account.boomdee.dpdns.org/api/health` 和 OIDC discovery 成功时返回 `voidnexus`。它直接由 Worker 发出 HTTPS 请求，不依赖浏览器对 VoidNexus 的 CORS 许可；上游失败、重定向或 issuer/endpoints/PKCE/JWKS 能力不匹配时返回 `{ "providers": [] }`，App 应隐藏入口。client secret 永不返回给 Android。
 
+ID token 验签只接受 discovery 声明且实现固定白名单内的 `RS256` 或 `EdDSA`：前者限 RSA 至少 2048 位并使用 PKCS#1 v1.5/SHA-256，后者限 `OKP/Ed25519`。签名算法必须匹配唯一 `kid` 对应的 JWKS 公钥类型；若 key 声明 `alg`、`use` 或 `key_ops`，这些字段也必须与验签用途相符。`none`、未知算法、重复或不匹配的 key 均拒绝。每次 callback 重新获取当前 JWKS，因此按上游公布的新 `kid` 完成密钥轮换；不使用旧 key 作为失败回退。
+
 链接现有设备时，App 先把当前 GitHub owner 的 PAT 发给 `POST /v1/auth/github/reauth`；Worker 重新核验数值账号 ID，并仅在 D1 保存 reauth token 的哈希。`POST /v1/auth/voidnexus/link/start` 用该 token 创建带随机 state、nonce 和 PKCE S256 的 OIDC 会话，reauth proof 与会话在同一 D1 batch 中一次性消费。配对新设备使用 `POST /v1/auth/voidnexus/pair/start`，仍需要原有配对密钥。
 
 浏览器返回 `/v1/auth/voidnexus/callback` 后，Android 通过 status 接口轮询。`authenticated` 只表示 OIDC 身份已验证，并不代表绑定已写入。链接确认 body 为 `{"sessionId":"<UUID>","confirmed":true}`，认证头必须是当前设备写令牌；取消时 `confirmed:false`。新设备确认 body 还包括 `pairingSecret`，且由 D1 原子消费会话，避免同一确认签发多个设备令牌。
