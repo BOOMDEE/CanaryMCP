@@ -110,7 +110,7 @@ async function createAuthorization(env: Env, deviceId: string) {
   const page = await handleOAuthAuthorize(new Request(authorizeUrl), env);
   expect(page.status).toBe(200);
   const html = await page.text();
-  const serialized = html.match(/const fields=(\{.*?\});const statusEl/u)?.[1];
+  const serialized = html.match(/const fields=(\{[^;]*\});/u)?.[1];
   expect(serialized).toBeTruthy();
   const fields = JSON.parse(serialized!) as Record<string, string>;
   expect(fields.codeChallenge).toBe(challenge);

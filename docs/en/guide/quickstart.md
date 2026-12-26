@@ -35,11 +35,11 @@ Android source and signed APK releases are at [CanaryMCP-Android](https://github
 
 For self-hosting, set Worker Secret `WHITELIST` to comma-, space-, or semicolon-separated six-character Base32 DeviceIDs. Without it, registration is open, so configure an allowlist on a public deployment. Debug emulators can reach a local Worker at `http://10.0.2.2:8787`; release builds require HTTPS.
 
-## Approve ChatGPT OAuth on the phone
+## Approve MCP OAuth on the phone
 
-Enter the DeviceID shown in Android on the ChatGPT OAuth browser page. The phone inbox shows the request source, six-digit one-time code, and expiry; review it and explicitly approve or reject. The code expires after ten minutes and is single-use. Authorization does not complete without phone approval. Rotating the DeviceID cancels unfinished OAuth sessions for that device.
+Complete the three steps on the OAuth page: (1) enter the six-character Base32 DeviceID shown in the app; (2) when the page displays a six-digit one-time code, open the phone inbox, check the request source and matching code, then explicitly approve or reject; and (3) after approval, let the browser finish authorization and return to the MCP client. The code expires after ten minutes and is single-use. Authorization does not complete without phone approval. Rotating the DeviceID cancels unfinished OAuth sessions for that device.
 
-VoidID/VoidNexus identity linking, if enabled by the Worker operator, is separate and optional; it is not a prerequisite for pairing or ChatGPT OAuth approval. The new flow requires no GitHub account binding or repeated PAT entry.
+VoidID/VoidNexus identity linking, if enabled by the Worker operator, is separate and optional; it is not a prerequisite for pairing or MCP OAuth approval. The new flow requires no GitHub account binding or repeated PAT entry.
 
 ## Sync categories
 

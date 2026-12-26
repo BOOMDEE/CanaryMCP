@@ -120,10 +120,15 @@ async function makeAuthorization(deviceId = deviceOne.deviceId) {
   const page = await worker.fetch(new Request(url), env);
   expect(page.status).toBe(200);
   const html = await page.text();
+  expect(html).toContain('aria-label="Connection progress"');
+  expect(html).toContain("Enter Device ID");
+  expect(html).toContain("Confirm on Android");
+  expect(html).toContain("Authorization complete");
+  expect(html).toContain("--blue: #2563eb");
   expect(html).toContain("six-character Base32 DeviceID");
   expect(html).toContain("explicitly approve or reject");
   expect(html).toContain("pending-request inbox");
-  const serializedFields = html.match(/const fields=(\{.*?\});const statusEl/u)?.[1];
+  const serializedFields = html.match(/const fields=(\{[^;]*\});/u)?.[1];
   expect(serializedFields).toBeTruthy();
   const fields = JSON.parse(serializedFields!) as Record<string, string>;
   expect(fields.codeChallenge).toBe(challenge);

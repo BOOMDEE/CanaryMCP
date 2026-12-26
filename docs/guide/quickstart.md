@@ -43,11 +43,11 @@ Android App 源码和签名 APK Release 位于 [CanaryMCP-Android](https://githu
 
 自托管可在 Worker Secret `WHITELIST` 中设置逗号、空格或分号分隔的六位 Base32 DeviceID。未设置时允许自助注册；公开部署建议配置白名单。Debug 模拟器连接本机 Worker 时可使用 `http://10.0.2.2:8787`，Release 必须使用 HTTPS。
 
-## 用手机批准 ChatGPT OAuth
+## 用手机批准 MCP OAuth
 
-在 ChatGPT OAuth 浏览器授权页输入 App 显示的 DeviceID。手机 inbox 会展示请求来源、六位数字一次性码和到期时间；核对后明确选择批准或拒绝。批准码十分钟有效且只能使用一次；没有手机批准，授权不会完成。更换 DeviceID 会取消该设备未完成的 OAuth 授权会话。
+在 OAuth 授权页按三步完成连接：① 输入 App 显示的六位 Base32 DeviceID；② 页面显示六位一次性验证码后，打开手机 inbox，核对请求来源和同一验证码，再明确批准或拒绝；③ 手机上批准后，浏览器自动完成授权并返回 MCP 客户端。验证码十分钟有效且只能使用一次；没有手机批准，授权不会完成。更换 DeviceID 会取消该设备未完成的 OAuth 授权会话。
 
-VoidID/VoidNexus 身份链接（如果 Worker 管理者启用）是独立的可选功能，不是设备配对或 ChatGPT OAuth 批准的前置条件。新流程不需要 GitHub 账号绑定或重复粘贴 PAT。
+VoidID/VoidNexus 身份链接（如果 Worker 管理者启用）是独立的可选功能，不是设备配对或 MCP OAuth 批准的前置条件。新流程不需要 GitHub 账号绑定或重复粘贴 PAT。
 
 ## 选择数据并同步
 
@@ -68,7 +68,7 @@ MCP 客户端使用标准 OAuth 连接 `https://<你的 Worker 域名>/mcp`，�
 | 现象 | 检查方式 |
 | --- | --- |
 | 配对失败 | 确认 Worker 已设置服务端 `PAIRING_SECRET`、Worker 根 URL 正确、DeviceID 格式有效；若启用 `WHITELIST`，确认此 ID 在列表内。 |
-| OAuth 未完成 | 确认浏览器输入的 DeviceID 与 App 当前显示的一致，并在手机 inbox 明确批准；过期或更换 ID 后需重新发起。 |
+| OAuth 未完成 | 确认浏览器输入的 DeviceID 与 App 当前显示的一致、网页与手机 inbox 的六位验证码相同，并在手机 inbox 明确批准；过期或更换 ID 后需重新发起。 |
 | MCP 401 | 由 MCP 客户端重新执行标准 OAuth；不要把 Android 设备写令牌当作 MCP token。 |
 | App 无法连本机 Worker | 模拟器使用 `10.0.2.2`；真机需要开发电脑可访问的 HTTPS 地址，Release 不允许 HTTP。 |
 | Webhook 返回不可用 | 检查 `WEBHOOK_ENCRYPTION_KEY` 是否以 Secret 配置、格式是否正确，且设备端设置已保存启用。 |

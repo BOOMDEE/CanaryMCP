@@ -1,6 +1,6 @@
 # MCP 客户端
 
-CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint 是 `https://<Worker 域名>/mcp`。ChatGPT 通过标准 OAuth 连接：浏览器输入 Android 中的六位 Base32 DeviceID，手机 inbox 显示请求来源与六位数字一次性码，用户明确批准或拒绝。OAuth MCP bearer token 可读上下文并排队有限手机动作；手机动作默认逐次审批，MCP 无法更改本机审批模式。不要把设备写令牌错放在 MCP 客户端。
+CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint 是 `https://<Worker 域名>/mcp`。MCP 客户端通过标准 OAuth 连接，授权页按三步引导：输入 Android 中的六位 Base32 DeviceID、在手机 inbox 核对请求来源与六位一次性码并明确批准或拒绝、自动完成授权。网页会显示验证码和等待状态；未在手机确认前，流程不会结束。OAuth MCP bearer token 可读上下文并排队有限手机动作；手机动作默认逐次审批，MCP 无法更改本机审批模式。不要把设备写令牌错放在 MCP 客户端。
 
 ## 通用配置
 
@@ -29,9 +29,9 @@ CanaryMCP 使用 Model Context Protocol 的 Streamable HTTP 传输。Endpoint �
 
 Worker 提供 OAuth 2.0 Authorization Code + `S256` PKCE：授权服务器元数据为 `/.well-known/oauth-authorization-server`，受保护资源元数据为 `/.well-known/oauth-protected-resource`，动态客户端注册为 `/oauth/register`。在 ChatGPT 自定义连接器中使用 `https://<Worker 域名>/mcp`，允许其按 OAuth 元数据注册并完成授权，不要手工粘贴设备写令牌。
 
-授权页要求输入 Android App 显示的六位 Base32 DeviceID，随后创建手机待批准请求。App inbox 会显示来源域名与六位数字一次性码；用户明确批准或拒绝，无需把数字码再次输入手机。不需要 GitHub 登录或账号匹配。批准码十分钟有效、只能使用一次；DeviceID 轮换会取消所有未完成授权。回调地址、PKCE challenge、state、客户端和设备会绑定，授权码也只能兑换一次。MCP bearer token 只以哈希存储，默认有效 30 天。
+授权页显示三步进度：输入 DeviceID、在 Android 确认、完成授权。输入 App 显示的六位 Base32 DeviceID 后，页面会显示与手机 inbox 相同的六位数字一次性码和等待状态；核对请求来源与验证码后，在 Android 中明确批准或拒绝，不需再次输入数字码。只有手机批准后，浏览器才会自动完成授权回调。不需要 GitHub 登录或账号匹配。批准码十分钟有效、只能使用一次；DeviceID 轮换会取消所有未完成授权。回调地址、PKCE challenge、state、客户端和设备会绑定，授权码也只能兑换一次。MCP bearer token 只以哈希存储，默认有效 30 天。
 
-生产切换前按顺序应用全部未应用迁移，包括主线 `0011_voidnexus_auth.sql`、`0012_device_ids_and_pairing_codes.sql` 与 `0013_oauth_device_requests.sql`。后两项增加六位 Base32 DeviceID、批准限流、临时批准码密文、拒绝状态与 inbox 限流；旧版未兑换授权应重新申请。Worker 端需配置 `PAIRING_SECRET`；Android 配对请求不携带该 secret。新流程不需要 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`；旧 GitHub PAT/Device Flow 登录与签发路由返回 410，只有 `/v1/auth/github/reauth` 作为可选 VoidNexus 身份链接入口仍保留，且不参与新配对或 MCP OAuth。可选设置 Worker Secret `WHITELIST`，格式如 `ABC234,BBBBBB`（逗号、空格或分号分隔）；未设置时配对端点开放注册，公开部署建议设置。本实现未执行部署；迁移、外部 ChatGPT 互操作和真实设备授权仍需维护者在 staging/生产验证。
+生产切换前按顺序应用全部未应用迁移，包括主线 `0011_voidnexus_auth.sql`、`0012_device_ids_and_pairing_codes.sql` 与 `0013_oauth_device_requests.sql`。后两项增加六位 Base32 DeviceID、批准限流、临时批准码密文、拒绝状态与 inbox 限流；旧版未兑换授权应重新申请。Worker 端需配置 `PAIRING_SECRET`；Android 配对请求不携带该 secret。新流程不需要 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`；旧 GitHub PAT/Device Flow 登录与签发路由返回 410，只有 `/v1/auth/github/reauth` 作为可选 VoidNexus 身份链接入口仍保留，且不参与新配对或 MCP OAuth。可选设置 Worker Secret `WHITELIST`，格式如 `ABC234,BBBBBB`（逗号、空格或分号分隔）；未设置时配对端点开放注册，公开部署建议设置。外部 ChatGPT 互操作和真实设备授权仍应在 staging/生产环境验证。
 
 动态注册的 OAuth 客户端会在注册、授权和兑换授权码时记录最后使用时间。Worker Cron 会回收连续 180 天未使用、且没有未过期授权 session 或 authorization code 的客户端，以防注册表无界增长；正在进行的授权不会被该回收删除。长期闲置后客户端 ID 失效，客户端需要重新注册并重新授权，不能假定原 client ID 永久有效。旧迁移创建的客户端没有 `last_used_at` 时以 `created_at` 作为回收依据，不会与旧数据冲突。
 
