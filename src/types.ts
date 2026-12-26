@@ -13,6 +13,7 @@ export type ContextCategory = (typeof CONTEXT_CATEGORIES)[number];
 export interface Env {
   DB: D1Database;
   PAIRING_SECRET: string;
+  WHITELIST?: string;
   WEBHOOK_ENCRYPTION_KEY?: string;
   GITHUB_OAUTH_CLIENT_ID?: string;
   MCP_ALLOWED_ORIGINS?: string;

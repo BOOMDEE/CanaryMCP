@@ -4,29 +4,28 @@ Worker JSON endpoints return `Cache-Control: no-store, private` and `X-Content-T
 
 ## Authentication and scopes
 
-The Android app verifies GitHub by submitting a pasted PAT; new-device pairing also requires `PAIRING_SECRET`. The Worker gets the numeric account ID from GitHub `/user` and binds it to that device; there is no global user allowlist. The PAT is not written to D1 or returned to the app/MCP. Prefer a token with only `read:user` and submit it only to a Worker you trust. Pairing returns a one-time `deviceToken` for device upload/management. MCP access is not enabled by pairing: the app must separately submit a PAT and the current device write token to receive a 30-day `mcpToken`; the PAT account must match the device owner. D1 stores only SHA-256 hashes of CanaryMCP tokens; Android encrypts plaintext tokens with Keystore. Remote MCP OAuth issues an MCP token for a phone-approved device only when its GitHub identity matches the device owner.
+Android pairing sends only a six-character Base32 DeviceID and device label; it requires no GitHub PAT, GitHub identity link, or user-entered fixed pairing key. The Worker must keep `PAIRING_SECRET` configured server-side (at least 32 characters) for OAuth-code hashing/encryption and pairing rate limiting; Android never receives it. The ChatGPT authorization page asks for the DeviceID; the paired app inbox shows the source, six-digit code, and expiry for explicit approval or rejection. The code expires after ten minutes and can be used once. D1 stores CanaryMCP token hashes; Android encrypts its device-write token with Keystore.
 
 | Endpoint | Credential | Scope |
 | --- | --- | --- |
 | `GET /health` | None | Health and database availability. |
-| `POST /v1/auth/github/pat` | Pair: pairing secret; claim: old device token; MCP: current device write token and device ID | Verify a one-time PAT and complete pairing, claiming, or MCP token issuance. |
-| `POST /v1/auth/github/device` | Pair mode: pairing secret; claim mode: old device token; MCP mode: current device write token and linked device ID | Start a GitHub Device Flow session (legacy compatibility endpoint; Android currently uses PAT). |
-| `POST /v1/auth/github/poll` | Session ID | Poll and complete one pairing, claim, or MCP login. |
-| `GET /v1/auth/providers` | None | Worker checks configuration, health, and OIDC discovery server-to-server; unavailable providers return an empty list. |
-| `POST /v1/auth/github/reauth` | Paired device write token + PAT for its current owner | Re-verify the numeric GitHub ID and issue a five-minute, one-use reauth token. |
-| `POST /v1/auth/voidnexus/link/start` | Paired device write token + reauth token | Create a five-minute VoidID OIDC link session. |
-| `POST /v1/auth/voidnexus/pair/start` | Pairing secret | Start a five-minute VoidID sign-in for a new device. |
-| `GET /v1/auth/voidnexus/callback` | Browser OIDC authorization code/state | Exchange the code and validate PKCE, state, nonce, signature, and issuer. |
-| `GET /v1/auth/voidnexus/status?sessionId=<UUID>` | Random session ID | Poll temporary sign-in state; authentication does not itself confirm a link. |
-| `POST /v1/auth/voidnexus/link/confirm` | Paired device write token | Explicitly confirm or cancel the link to the current GitHub owner. |
-| `POST /v1/auth/voidnexus/pair/confirm` | Pairing secret | Explicitly confirm or cancel pairing; one session can issue only one device token. |
-| `POST /v1/pair` | None | Retired; always returns `410 github_login_required`. |
+| `POST /v1/pair` | No client credential; body contains only `deviceId` and `label` | Creates a pairing and returns a device-write token; the Worker must configure `PAIRING_SECRET`, and `WHITELIST` can restrict IDs. |
+| `POST /v1/device/id` | Current `deviceToken` | Rotate/update this phone’s DeviceID; rejects collisions and allowlist misses. |
+| `GET /oauth/authorize` / `POST /oauth/authorize` | OAuth client and PKCE fields; POST also includes DeviceID | Render the authorization page and create a pending one-time code. |
+| `GET /oauth/device-requests` | Current `deviceToken` | Read up to 20 unexpired requests for this device, including source host, six-digit code, and expiry; limited to 30 requests per device per minute. |
+| `POST /oauth/device-approve` | Current `deviceToken`, request ID, six-digit code, and `approve` / `reject` decision | Explicitly approve or reject and consume the request code once; legacy code-only approval body remains supported. |
+| `POST /oauth/poll` / `POST /oauth/token` | Authorization session / code and PKCE verifier | Poll approval and exchange the OAuth access token. |
+| `GET /v1/auth/providers` | None | Optional identity-link configuration/health; returns no providers when unavailable. |
+| `POST /v1/auth/github/reauth` | Current device-write token + its owner's GitHub PAT | Only for optional VoidNexus identity linking; not used for new pairing or MCP OAuth. |
+| `/v1/auth/voidnexus/link/*` | Current device-write token and optional link-session credentials | Optional identity-link flow; not part of new DeviceID pairing or phone approval. |
+| `/v1/auth/voidnexus/pair/*` | Legacy pairing credentials | Compatibility flow for older clients; new Android pairing uses `/v1/pair`. |
+| `/v1/auth/github` and all subpaths except `/reauth` | None | Return `410 {"error":"github_auth_disabled"}`; no D1 access, GitHub request, or credential issuance. |
 | `POST /v1/context` | `deviceToken` | Validate and replace one latest snapshot. |
 | `GET /v1/context` | `mcpToken` | Read this device's current context. |
 | `DELETE /v1/context` or `/v1/context/{category}` | `deviceToken` | Delete this device's context. |
-| `GET /v1/webhook` | `mcpToken` | State and update time only. |
+| `GET /v1/webhook` | `deviceToken` or `mcpToken` | State and update time only; no URL or signing secret. |
 | `PUT /v1/webhook`, `DELETE /v1/webhook` | `deviceToken` | Configure, enable, or delete destination. |
-| `DELETE /v1/device` | `deviceToken` | Revoke device and cascade-delete its data; a legacy unlinked device may only use its old token to revoke itself. |
+| `DELETE /v1/device` | `deviceToken` | Revoke the device and its associated data; legacy GitHub login state is no longer used for authentication. |
 | `POST /v1/actions` | `mcpToken` | Validate and enqueue a screen, SMS, file, camera, or code action; at most one pending request per device. |
 | `GET /v1/actions/{requestId}` | `mcpToken` | Read action status; a terminal row is atomically deleted when consumed, so the result is returned once. |
 | `GET /v1/device/actions/next` | `deviceToken` | Phone retrieves the oldest unexpired request; an `actions` query parameter can narrow the action types but grants no authority. |
@@ -35,53 +34,29 @@ The Android app verifies GitHub by submitting a pasted PAT; new-device pairing a
 
 Use `Authorization: Bearer <token>`. Never put tokens in URLs, query strings, or logs.
 
+## DeviceID, allowlist, and phone approval
+
+A DeviceID is six uppercase Base32 characters (`A–Z`, `2–7`); it identifies a device and is not a secret. `POST /v1/pair` accepts only `{"deviceId":"ABC234","label":"My phone"}`; extra fields such as `pairingSecret` are rejected. `PAIRING_SECRET` is configured only on the Worker. A paired phone can call `POST /v1/device/id` with its current device-write token and `{"deviceId":"BBBBBB"}`. A successful rotation deletes every unfinished OAuth session for that device, including approved sessions whose code has not yet been exchanged. DeviceIDs must be unique.
+
+For self-hosted Workers, set Worker Secret `WHITELIST`, for example `ABC234,BBBBBB`; commas, spaces, and semicolons are accepted separators. When unset, the allowlist is disabled. When configured, pairing, rotated IDs, and IDs requested in browser authorization must be listed. Invalid list syntax fails closed.
+
+For ChatGPT, `GET /oauth/authorize` displays the DeviceID entry page. The browser submits OAuth/PKCE fields and the DeviceID to create a pending request. Android calls `GET /oauth/device-requests` with `Authorization: Bearer <deviceToken>`; the response contains only that device's unexpired requests (up to 20) and is limited to 30 calls per device per minute. Each item has `requestId`, `clientHost` from the redirect URI, a six-digit `code`, and `expiresAt`. The new app calls `POST /oauth/device-approve` with `{"requestId":"<session UUID>","code":"123456","decision":"approve"}` or with `decision` set to `reject`. A rejected session returns `access_denied` to the browser's `/oauth/poll`. The legacy `{ "code":"123456" }` body still approves a request. Codes expire after ten minutes and are single-use; D1 stores a `PAIRING_SECRET`-derived hash and AES-GCM ciphertext with the session ID as authenticated additional data, and clears both after approval or rejection. The code is not an access token. After approval, the browser polls `/oauth/poll` and exchanges the standard OAuth authorization code.
+
 The MCP token can enqueue bounded phone actions, but execution always depends on Android's local toggles and approval mode. **Always approve** is the default and prompts for each action; local **Auto-allow (including high-risk actions)** skips in-app prompts but cannot bypass app toggles, system permissions, Android file pickers, or the system camera UI. Worker/MCP cannot read or change the local approval mode.
 
 Each device can have at most one pending action; requests expire after two minutes. D1 temporarily stores JSON arguments/results: unhandled arguments are cleared on the next phone poll, a later request, or the five-minute Cron cleanup. MCP atomically consumes a terminal result once, deleting its row. Unconsumed result bodies are cleared about 10–15 minutes after completion; terminal/expired rows are removed after 24 hours. SMS bodies and screen text pass through this Worker queue.
 
-## Android app: GitHub PAT verification
+## Optional VoidID / VoidNexus identity linking
 
-The app sends the entered PAT over HTTPS to the configured Worker. The Worker uses it for GitHub `GET /user` and binds the returned numeric ID to a new device, or checks that it matches the existing device owner for claim/MCP mode. The PAT is not persisted in D1 or included in the authorization response; the app clears the input when submitting. Prefer a classic PAT with only `read:user`, and submit it only to a Worker you trust.
-
-```http
-POST /v1/auth/github/pat
-Authorization: Bearer <existing-deviceToken>  # claim/mcp mode
-Content-Type: application/json
-```
-
-```json
-{"mode":"pair","githubPat":"<GitHub PAT>","pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
-```
-
-To issue an MCP token for a linked device, send `{"mode":"mcp","githubPat":"<GitHub PAT>","deviceId":"<device UUID>"}` with that device's current write token in the authorization header. To claim a legacy device, send `{"mode":"claim","githubPat":"<GitHub PAT>"}` with its old device token; success rotates that token immediately. This endpoint is for Android PAT verification only; Remote MCP OAuth remains separate.
-
-## GitHub Device Flow (compatibility endpoint)
-
-```http
-POST /v1/auth/github/device
-Authorization: Bearer <existing-deviceToken>  # claim/mcp mode
-Content-Type: application/json
-```
-
-```json
-{"mode":"pair","pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
-```
-
-For separate MCP access, a linked device starts `{"mode":"mcp","deviceId":"<device UUID>"}` with its current device write token in the authorization header. A legacy app can claim its old device with `{"mode":"claim"}` and its existing device token; after GitHub verification, the old write token is immediately rotated. This Device Flow is a legacy compatibility endpoint; Android currently uses PAT.
-
-The `201` start response contains `sessionId`, `userCode`, `verificationUri`, `expiresIn`, `intervalSeconds`, and `purpose`. After the user enters the code on GitHub, the app polls `POST /v1/auth/github/poll` with `{"sessionId":"<UUID>"}` at the supplied interval. The completed session can be consumed only once: pairing returns `deviceId` and `deviceToken`; MCP login returns a 30-day `mcpToken` and `expiresAt`. A lost or expired MCP token can be reissued by signing in again, which revokes the previous MCP token for that device.
-
-## Optional VoidID / VoidNexus sign-in
-
-`GET /v1/auth/providers` returns `voidnexus` only when all required secrets and the exact callback URI are valid and the Worker can reach `https://account.boomdee.dpdns.org/api/health` and validate OIDC discovery. The Worker makes direct HTTPS requests, so browser CORS is irrelevant. Upstream failures, redirects, or mismatched issuer/endpoints/PKCE/JWKS capabilities produce `{ "providers": [] }`; Android should then hide the entry. The OAuth client secret is never returned to the app.
+VoidID/VoidNexus linking is optional and is not a prerequisite for `/v1/pair`, `/oauth/authorize`, or phone-inbox approval. The new DeviceID flow does not call these link/pair endpoints and requires no PAT or identity-provider sign-in. `GET /v1/auth/providers` advertises `voidnexus` only when configured and Worker-side health/discovery checks succeed; otherwise it returns `{ "providers": [] }`. The OAuth client secret is never returned to Android.
 
 ID-token verification accepts only the fixed `RS256` and `EdDSA` allowlist, and only when discovery declares the selected algorithm. `RS256` is bound to RSA keys of at least 2048 bits using PKCS#1 v1.5/SHA-256; `EdDSA` is bound to `OKP/Ed25519`. The selected algorithm must match the unique JWKS `kid` and key type; when present, JWK `alg`, `use`, and `key_ops` must also match the verification purpose. `none`, unknown algorithms, duplicate `kid` values, and mismatched keys are rejected. Each callback fetches the issuer's current JWKS, so published key rotations take effect without a stale-key fallback.
 
-To link an existing device, Android first submits a PAT for the device's current GitHub owner to `POST /v1/auth/github/reauth`. The Worker re-checks the numeric GitHub ID and stores only a hash of the reauth token in D1. `POST /v1/auth/voidnexus/link/start` creates an OIDC session with random state, nonce, and PKCE S256, and consumes the proof with session creation in one D1 batch. New-device pairing uses `POST /v1/auth/voidnexus/pair/start` and still requires the existing pairing secret.
+If an operator chooses to enable optional account linking, `POST /v1/auth/github/reauth` re-checks the current device owner's numeric GitHub ID using the device-write token and owner's PAT; the subsequent OIDC link uses random state, nonce, and PKCE S256. Older VoidNexus pair endpoints remain separate for compatibility but are not used by the current Android pairing/approval flow.
 
-After the browser returns to `/v1/auth/voidnexus/callback`, Android polls the status endpoint. `authenticated` means the OIDC identity was verified; it does not mean the link was saved. Link confirmation sends `{"sessionId":"<UUID>","confirmed":true}` with the current device write token; use `confirmed:false` to cancel. New-device confirmation also includes `pairingSecret`; D1 consumes the session atomically so it cannot issue duplicate device tokens.
+After the browser returns to `/v1/auth/voidnexus/callback`, the status endpoint's `authenticated` state means only that OIDC identity was verified; it does not mean a link was saved. Optional link confirmation requires the current device-write token. The older pair confirmation continues to use its legacy pairing credential and consumes the session atomically to prevent duplicate device-token issuance.
 
-The identity key is `(issuer, sub)`. Email and display name are short-lived review hints only: they are not persisted as identity mappings and are never used to merge accounts. Linking requires fresh GitHub PAT verification for the existing owner and an explicit user confirmation. If the subject already belongs to another numeric GitHub owner, the Worker returns `409 identity_owner_conflict` without changing the mapping. Remote MCP OAuth, GitHub Device Flow, PAT pairing, device tokens, and MCP tokens remain separate.
+The identity key is `(issuer, sub)`. Email and display name are short-lived review hints only; they are not persisted as identity mappings and are never used to merge accounts. Optional linking requires fresh owner reauthentication and explicit confirmation. If the subject already belongs to another numeric GitHub owner, the Worker returns `409 identity_owner_conflict` without changing the mapping. New DeviceID pairing and standard Remote MCP OAuth are independent of this link; legacy GitHub PAT/Device Flow authentication endpoints are disabled except for the explicit optional reauthentication endpoint.
 
 ## Context upload
 
@@ -156,15 +131,16 @@ The response contains `{ok, configured, enabled, updatedAt}` only; it never retu
 
 | HTTP | Error | Meaning |
 | --- | --- | --- |
-| `400` | `invalid_json`, `invalid_context`, `invalid_action`, `invalid_result`, `invalid_request_id`, `invalid_webhook_config`, `body_too_large` | Invalid JSON, shape/value, or size. |
-| `401` | `unauthorized`, `invalid_credentials`, `github_reauthentication_required`, `github_pat_invalid` | Invalid bearer token, pairing secret, or expired/consumed short-lived GitHub reauth proof. |
-| `404` | `not_found` | Unknown path or action request already consumed/cleaned up. |
-| `403` | `github_identity_mismatch` | The PAT's numeric GitHub account does not match the device owner. |
-| `409` | `action_pending`, `already_closed`, `device_already_linked`, `identity_owner_conflict` | A request is already pending/closed, or the VoidID subject already belongs to another GitHub owner. |
-| `410` | `github_login_required`, `github_session_expired`, `identity_confirmation_expired` | Legacy pairing is retired, or a short-lived sign-in/confirmation session expired or was consumed. |
-| `429` | `rate_limited`, `poll_too_soon` | Login starts are rate limited by IP, or the GitHub polling interval has not elapsed. |
+| `400` | `invalid_json`, `invalid_request`, `invalid_device_id`, `invalid_context`, `invalid_action`, `invalid_result`, `invalid_request_id`, `invalid_client_metadata`, `invalid_client_or_redirect_uri`, `invalid_grant`, `invalid_webhook_config`, `body_too_large` | Invalid JSON/fields, OAuth grant, or body size. |
+| `401` | `unauthorized`, `invalid_credentials`, `github_reauthentication_required`, `github_pat_invalid` | Invalid bearer token or expired/consumed optional-link credentials. |
+| `404` | `not_found`, `device_not_found`, `device_id_not_found` | Unknown path, unknown device ID, or a request already consumed/cleaned up. |
+| `403` | `device_id_not_allowed`, `forbidden_origin`, `access_denied`, `github_identity_mismatch` | DeviceID is not allowlisted, browser Origin is denied, the user rejected authorization, or optional-link identity does not match. |
+| `409` | `device_id_in_use`, `action_pending`, `already_closed`, `device_already_linked`, `identity_owner_conflict` | DeviceID collision, pending/closed action, or subject already belongs to another owner. |
+| `410` | `github_auth_disabled`, `invalid_or_expired_code`, `invalid_session`, `session_expired`, `github_login_required`, `identity_confirmation_expired` | Legacy authentication is disabled or a one-time code/compatibility session expired or was consumed. |
+| `429` | `rate_limited`, `poll_too_soon` | Pairing, OAuth, inbox, or optional compatibility flow exceeded its limit. |
 | `405` | `method_not_allowed` | Unsupported method; `Allow` lists accepted methods. |
-| `503` | `github_auth_not_configured`, `github_device_flow_disabled`, `webhook_not_configured`, `database_unavailable`, `voidnexus_unavailable` | Required auth/webhook configuration is missing, GitHub Device Flow is disabled, the database is unavailable, or VoidNexus configuration/health/discovery checks fail. |
-| `500` | `internal_error` | Unclassified error; request body and secrets are not echoed. |
+| `502` | `github_identity_unavailable` | Optional identity-link owner verification service is unavailable. |
+| `503` | `pairing_not_configured`, `oauth_not_configured`, `whitelist_misconfigured`, `webhook_not_configured`, `database_unavailable`, `voidnexus_unavailable` | Worker pairing/OAuth secret is missing/too short, allowlist syntax is invalid, webhook/optional OIDC is unavailable, or the database is unavailable. |
+| `500` | `pairing_failed`, `device_id_update_failed`, `internal_error` | Pairing or DeviceID update failed, or an unclassified server error; request body and secrets are not echoed. |
 
 Webhook MCP failures return a generic message and status only. Upstream response bodies, URLs, and query credentials are not returned.

@@ -14,7 +14,6 @@ export async function authenticate(request: Request, env: Env, scope: "read" | "
        FROM device_mcp_tokens AS t
        JOIN devices AS d ON d.id = t.device_id
        WHERE t.token_hash = ?1 AND t.expires_at > ?2
-         AND t.github_user_id = d.github_user_id AND d.github_user_id IS NOT NULL
          AND t.oauth_issued = 1 AND t.resource = ?3`,
     ).bind(tokenHash, new Date().toISOString(), resource).first<DeviceRecord>();
   }
@@ -24,13 +23,12 @@ export async function authenticate(request: Request, env: Env, scope: "read" | "
        FROM device_mcp_tokens AS t
        JOIN devices AS d ON d.id = t.device_id
        WHERE t.token_hash = ?1 AND t.expires_at > ?2
-         AND t.github_user_id = d.github_user_id AND d.github_user_id IS NOT NULL
          AND (?3 IS NULL OR t.resource IS NULL OR t.resource = ?3)`,
     ).bind(tokenHash, new Date().toISOString(), resource ?? null).first<DeviceRecord>();
   }
   return env.DB.prepare(
     `SELECT id, label, created_at, last_seen_at, github_user_id, github_login
-     FROM devices WHERE write_token_hash = ?1 AND github_user_id IS NOT NULL`,
+     FROM devices WHERE write_token_hash = ?1`,
   ).bind(tokenHash).first<DeviceRecord>();
 }
 

@@ -51,19 +51,19 @@ cp .dev.vars.example .dev.vars
 # 为两个 secret 分别生成互不相同的 32-byte 随机值：
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
 # 将不同结果填入 PAIRING_SECRET 与 WEBHOOK_ENCRYPTION_KEY；不要提交 .dev.vars
-# 本地 Remote MCP OAuth 还需配置启用 Device Flow 的 GitHub OAuth App Client ID；Android PAT 验证不依赖此 Client ID。
+# Android 不输入或发送 PAIRING_SECRET。可选设置 WHITELIST=ABC234,BBBBBB 限制允许的六位 Base32 DeviceID。
 npm run db:local
 npm run dev
 ```
 
-Worker 本地地址默认为 `http://localhost:8787`；本地数据库与线上 D1 分离。Android Debug 模拟器的普通 API 可使用 `http://10.0.2.2:8787`；GitHub PAT 验证即使在 Debug 版本也要求 HTTPS。配对密钥与 PAT 会发送到 App 中填写的 Worker；仅向你控制或充分信任的端点配对。健康检查：`GET /health`。
+Worker 本地地址默认为 `http://localhost:8787`；本地数据库与线上 D1 分离。Android Debug 模拟器的普通 API 可使用 `http://10.0.2.2:8787`。配对时 Android 只发送六位 Base32 DeviceID 和设备标签；`PAIRING_SECRET` 仅配置在 Worker，用于 OAuth 一次性码保护与配对限流，不会发给 App。配对接口不要求用户输入共享密钥；未配置 `WHITELIST` 时允许自助注册，公开部署建议设置 allowlist。ChatGPT 授权页要求 DeviceID，手机 inbox 显示请求来源与六位数字码，由用户明确批准或拒绝。健康检查：`GET /health`。
 
 ### 部署到 Cloudflare
 
-1. 为 Remote MCP OAuth 创建并启用 GitHub OAuth App。GitHub Actions 设置变量 `CLOUDFLARE_ACCOUNT_ID`、`CANARYMCP_GITHUB_OAUTH_CLIENT_ID`，并设置密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 与 `WEBHOOK_ENCRYPTION_KEY`。无需配置单一 GitHub 用户白名单；每台设备通过 PAT 验证后绑定到对应的 GitHub 数值用户 ID。
-2. 两个应用密钥必须互相独立；生产配对密钥至少 32 字符，推荐 32-byte 随机 base64url。Webhook 加密密钥必须是 32 随机字节的 43 字符 base64url 值。
-3. 手动运行 **Actions → Deploy Worker → Run workflow**。Workflow 校验输入、测试/构建、按需创建 D1、应用 migrations、通过 Wrangler 上传 Worker secrets 并部署；push 不会自动部署生产。
-4. 配对前确认 `wrangler.jsonc` 中 D1 ID 指向目标账号，且 Worker/D1 token 权限满足最小权限要求。部署 workflow 只注入 Remote MCP OAuth 所需的 OAuth Client ID；各设备的 GitHub 用户 ID 由 PAT 验证结果独立绑定。
+1. 设置 GitHub Actions 变量 `CLOUDFLARE_ACCOUNT_ID`，以及密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 与 `WEBHOOK_ENCRYPTION_KEY`。VoidNexus OIDC 为可选配置，全部参数必须齐全或全部留空。旧 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID` 变量也仅作兼容保留；新 DeviceID 配对和手机 OAuth 批准不依赖 GitHub Client ID、GitHub PAT 或 VoidID 登录。
+2. `CANARYMCP_PAIRING_SECRET` 仅保存在 Worker，至少 32 字符，用于一次性码保护和限流；它不是 Android 用户输入的密钥。Webhook 加密密钥必须是 32 随机字节的 43 字符 base64url 值。自托管可设置 Worker Secret `WHITELIST`，例如 `ABC234,BBBBBB`。
+3. 手动运行 **Actions → Deploy Worker → Run workflow**。Workflow 保留 OIDC 配置校验、临时 0600 密钥文件与清理步骤；生产部署仍需显式手动触发。Wrangler `keep_vars: false` 的主线语义保持不变，已配置变量由 workflow 明确写入部署配置。
+4. 配对前确认 `wrangler.jsonc` 中 D1 ID 指向目标账号，且 Worker/D1 token 权限满足最小权限要求。`WHITELIST` 支持逗号、空格或分号分隔的六位 Base32 DeviceID；未设置时允许自助注册，公开 Worker 建议配置。
 
 不要把真实值放在 Git、截图、Issue、URL 或文档中。更换 `WEBHOOK_ENCRYPTION_KEY` 会使既有加密配置无法解密；先在 App 删除 Webhook 再轮换。
 
@@ -71,6 +71,7 @@ Worker 本地地址默认为 `http://localhost:8787`；本地数据库与线上 
 
 Android 源码和签名 APK Release 已独立维护于 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。此仓库不再包含 Android 源码或提供 APK 下载；历史 APK 也只在新仓库的 [Releases 页面](https://github.com/BOOMDEE/CanaryMCP-Android/releases) 提供。
 
+新设备配对只需 Worker 根地址与设备标签；App 显示六位 Base32 DeviceID，可随时随机更换。ChatGPT 授权页输入 DeviceID 后，手机显示请求来源和六位数字一次性码，用户明确批准或拒绝；此流程不需要身份提供商登录或 GitHub 账号绑定。升级兼容、签名与构建说明见独立仓库 README。
 
 ### 文档站
 
@@ -154,19 +155,19 @@ cp .dev.vars.example .dev.vars
 # Generate two independent secrets (32 random bytes each):
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
 # Put different generated values in PAIRING_SECRET and WEBHOOK_ENCRYPTION_KEY; never commit .dev.vars
-# For local Remote MCP OAuth, also set a Device Flow-enabled GitHub OAuth App client ID; Android PAT verification does not use it.
+# Android never receives PAIRING_SECRET. Optional local allowlist: WHITELIST=ABC234,BBBBBB.
 npm run db:local
 npm run dev
 ```
 
-The local Worker listens at `http://localhost:8787`; local D1 is separate from production. Android Debug emulators may use `http://10.0.2.2:8787` for ordinary APIs, but GitHub PAT verification requires HTTPS even in Debug builds. The pairing secret and PAT are sent to the Worker URL entered in the app, so pair only with an endpoint you control or fully trust. Health check: `GET /health`.
+The local Worker listens at `http://localhost:8787`; local D1 is separate from production. Android Debug emulators may use `http://10.0.2.2:8787` for ordinary APIs. Android pairing sends only a six-character Base32 DeviceID and device label. PAIRING_SECRET stays on the Worker for OAuth-code protection and pairing rate-limit hashing; Android does not receive it. Without WHITELIST, anyone who can reach the pairing endpoint can register a device, so configure an allowlist for a public deployment. The phone inbox shows the OAuth request source and six-digit code for explicit approval or rejection. Health check: `GET /health`.
 
 ### Cloudflare deployment
 
-1. Create and enable a GitHub OAuth App for Remote MCP OAuth. Add GitHub Actions variables `CLOUDFLARE_ACCOUNT_ID` and `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`, plus secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. No single-user GitHub allowlist is required; each device is bound to the numeric GitHub user ID verified from its PAT.
-2. Use independent values. The pairing secret must be at least 32 characters (32 random bytes in base64url is recommended). The webhook key must be 32 random bytes encoded as a 43-character base64url value.
-3. Manually run **Actions → Deploy Worker → Run workflow**. It validates inputs, checks/builds, creates D1 if needed, applies migrations, uploads Worker secrets with Wrangler, and deploys. Pushes do not deploy production automatically.
-4. Confirm the D1 ID in `wrangler.jsonc` points to the intended account and scope API permissions narrowly. The workflow injects only the OAuth client ID required by Remote MCP OAuth; each device binds to its own GitHub ID after PAT verification.
+1. Add the GitHub Actions variable `CLOUDFLARE_ACCOUNT_ID` and secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. VoidNexus OIDC is optional but must be configured completely or left empty. The old `CANARYMCP_GITHUB_OAUTH_CLIENT_ID` remains an optional compatibility value; new DeviceID pairing and phone approval do not require a GitHub Client ID, GitHub PAT, or VoidID sign-in.
+2. `CANARYMCP_PAIRING_SECRET` stays on the Worker (at least 32 characters) for one-time-code protection and rate limiting; Android never receives it. The webhook key must be 32 random bytes encoded as a 43-character base64url value. For self-hosting, set Worker Secret `WHITELIST`, for example `ABC234,BBBBBB`.
+3. Manually run **Actions → Deploy Worker → Run workflow**. OIDC input validation, the temporary mode-0600 secret file, and cleanup remain in place; production deployment is still manually triggered. The upstream `keep_vars: false` behavior is preserved, and configured variables are explicitly materialized by the workflow.
+4. Confirm the D1 ID in `wrangler.jsonc` points to the intended account and scope API permissions narrowly. `WHITELIST` accepts comma-, space-, or semicolon-separated six-character Base32 DeviceIDs; without it, anyone who can reach pairing can register a device, so configure an allowlist for a public deployment.
 
 Never commit real values or paste them into screenshots, issues, URLs, or docs. Rotating `WEBHOOK_ENCRYPTION_KEY` makes existing ciphertext unreadable; delete webhook settings in Android before rotation.
 

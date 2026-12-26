@@ -4,29 +4,28 @@
 
 ## 认证
 
-Android App 通过粘贴 GitHub PAT 完成验证；新设备配对还须提供 `PAIRING_SECRET`。Worker 从 GitHub `/user` 取得数值账号 ID 并绑定到该设备，不设全局用户白名单；PAT 不写入 D1，也不返回给 App/MCP。建议仅授予 `read:user`，并只向你信任的 Worker 粘贴。配对返回一次性 `deviceToken`，仅用于设备上传/管理。MCP 访问不会随配对自动开放：App 还须用 PAT 为该设备单独签发有效 30 天的 `mcpToken`，并同时提供当前设备写令牌；PAT 账号必须与设备绑定账号相同。D1 只保存 CanaryMCP token 的 SHA-256 哈希，App 使用 Android Keystore 加密保存明文。Remote MCP OAuth 只有在 OAuth GitHub 账号与手机批准设备所属账号相同时，才会为该设备签发 MCP token。
+Android 配对只发送六位 Base32 DeviceID 与设备标签，不需要 GitHub PAT、GitHub 身份绑定或用户输入的固定配对密钥。Worker 必须在服务端配置 `PAIRING_SECRET`（至少 32 字符）；它用于 OAuth 一次性码哈希/加密及配对限流，不会发送给 App。ChatGPT 授权页要求输入 DeviceID；已配对 App 的 inbox 显示来源、六位数字码与到期时间，用户可明确批准或拒绝。批准码十分钟有效且仅可使用一次。D1 仅保存 CanaryMCP token 哈希，App 使用 Android Keystore 加密保存设备写令牌。
 
 | 请求 | 所需令牌 | 权限 |
 | --- | --- | --- |
 | `GET /health` | 无 | DB 连通性状态。 |
-| `POST /v1/auth/github/pat` | 配对模式需配对 secret；认领模式需旧设备令牌；MCP 模式需当前设备写令牌及设备 ID | 用一次性提交的 PAT 核验并完成配对、认领或 MCP token 签发。 |
-| `POST /v1/auth/github/device` | 配对模式 body 中的配对 secret；认领模式需旧设备令牌；MCP 模式需当前设备写令牌及已绑定设备 ID | 创建 GitHub Device Flow 会话（旧版兼容接口；Android 当前使用 PAT）。 |
-| `POST /v1/auth/github/poll` | 会话 ID | 按会话轮询并一次性完成配对、认领或 MCP 登录。 |
-| `GET /v1/auth/providers` | 无 | Worker 服务端检查配置、健康状态和 OIDC discovery；不可用时返回空 provider 列表。 |
-| `POST /v1/auth/github/reauth` | 已配对设备写令牌 + 当前 owner 的 GitHub PAT | 重新核验 GitHub 数值账号，签发 5 分钟、仅可用一次的 reauth token。 |
-| `POST /v1/auth/voidnexus/link/start` | 已配对设备写令牌 + reauth token | 创建 5 分钟 VoidID OIDC 链接会话。 |
-| `POST /v1/auth/voidnexus/pair/start` | 配对密钥 | 为新设备创建 5 分钟 VoidID 登录会话。 |
-| `GET /v1/auth/voidnexus/callback` | 浏览器 OIDC authorization code/state | Worker 交换 code 并验证 PKCE、state、nonce、签名与 issuer。 |
-| `GET /v1/auth/voidnexus/status?sessionId=<UUID>` | 随机会话 ID | App 轮询临时登录状态；该状态不等同于绑定确认。 |
-| `POST /v1/auth/voidnexus/link/confirm` | 已配对设备写令牌 | 用户明确确认或取消 VoidID 与当前 GitHub owner 的绑定。 |
-| `POST /v1/auth/voidnexus/pair/confirm` | 配对密钥 | 用户明确确认或取消新设备配对；成功只签发一个设备令牌。 |
-| `POST /v1/pair` | 无 | 已退役，恒返回 `410 github_login_required`。 |
+| `POST /v1/pair` | 无客户端凭据；body 仅含 `deviceId`、`label` | 创建配对并返回设备写令牌；服务端需配置 `PAIRING_SECRET`，可用 `WHITELIST` 限制设备 ID。 |
+| `POST /v1/device/id` | 当前 `deviceToken` | 随机更换/更新本机 DeviceID；冲突或不在白名单时拒绝。 |
+| `GET /oauth/authorize` / `POST /oauth/authorize` | OAuth 客户端与 PKCE 参数；POST 另含 DeviceID | 返回授权页并创建等待手机批准的一次性码。 |
+| `GET /oauth/device-requests` | 当前 `deviceToken` | 读取本设备最多 20 个未过期请求，返回来源域名、六位码和到期时间；每设备每分钟最多 30 次。 |
+| `POST /oauth/device-approve` | 当前 `deviceToken`、请求 ID、六位数字码与 `approve` / `reject` 决定 | 明确批准或拒绝，并一次性消费该请求码；仍兼容旧版仅含 `code` 的批准 body。 |
+| `POST /oauth/poll` / `POST /oauth/token` | 授权会话 / 授权码与 PKCE verifier | 轮询授权并兑换 OAuth access token。 |
+| `GET /v1/auth/providers` | 无 | 可选身份链接的 Worker 配置/健康状态；未配置或不可用时返回空 provider 列表。 |
+| `POST /v1/auth/github/reauth` | 当前设备写令牌 + owner 的 GitHub PAT | 仅用于可选 VoidNexus 身份链接的重新认证；不用于新设备配对或 MCP OAuth。 |
+| `/v1/auth/voidnexus/link/*` | 当前设备写令牌及可选链接会话凭据 | 可选身份链接流程；不参与新 DeviceID 配对或手机 OAuth 批准。 |
+| `/v1/auth/voidnexus/pair/*` | 旧版客户端配对凭据 | 兼容旧 OIDC 配对流程；新 Android 配对使用 `/v1/pair`，不需要此路径。 |
+| `/v1/auth/github` 及所有子路径（`/reauth` 除外） | 无 | 统一返回 `410 {"error":"github_auth_disabled"}`；不读 D1、不调用 GitHub、不签发任何凭据。 |
 | `POST /v1/context` | `deviceToken` | 校验并覆盖一类最新快照。 |
 | `GET /v1/context` | `mcpToken` | 列出当前设备的快照。 |
 | `DELETE /v1/context` 或 `/v1/context/{category}` | `deviceToken` | 删除本设备所有快照或单一类别。 |
-| `GET /v1/webhook` | `mcpToken` | 仅返回 configured/enabled/更新时间。 |
+| `GET /v1/webhook` | `deviceToken` 或 `mcpToken` | 仅返回 configured/enabled/更新时间，不回显 URL 或签名密钥。 |
 | `PUT /v1/webhook`、`DELETE /v1/webhook` | `deviceToken` | 配置/启停、删除目的地。 |
-| `DELETE /v1/device` | `deviceToken` | 撤销设备；尚未绑定 GitHub 的旧设备仅可用旧令牌删除自身。 |
+| `DELETE /v1/device` | `deviceToken` | 撤销设备及其关联数据；旧 GitHub 登录状态不再参与认证。 |
 | `POST /v1/actions` | `mcpToken` | 校验并排队一个屏幕、短信、文件、相机或代码动作；每台设备同时最多一个待处理请求。 |
 | `GET /v1/actions/{requestId}` | `mcpToken` | 查询动作状态；终态请求读取时原子删除，结果仅返回一次。 |
 | `GET /v1/device/actions/next` | `deviceToken` | 手机取出最早的未过期请求；可用逗号分隔的 `actions` query 参数缩小动作类型范围，不授予权限。 |
@@ -41,53 +40,29 @@ Authorization: Bearer <deviceToken-or-mcpToken>
 
 不要把 token 放到 URL、query string、日志或示例配置中。
 
+## DeviceID、白名单与手机批准
+
+DeviceID 为六位大写 Base32 字符（`A–Z`、`2–7`），是设备标识而非秘密。`POST /v1/pair` body 只接受 `{"deviceId":"ABC234","label":"My phone"}`；多传 `pairingSecret` 等字段会被拒绝。`PAIRING_SECRET` 仅在 Worker 端配置。已配对手机可用 `POST /v1/device/id` 和当前设备写令牌提交 `{"deviceId":"BBBBBB"}`；成功轮换会删除该设备全部未完成 OAuth session（包括已批准但尚未兑换的会话）。DeviceID 必须唯一。
+
+自托管时可设置 Worker Secret `WHITELIST`，例如 `ABC234,BBBBBB`；支持逗号、空格或分号分隔。未设置时不启用白名单；启用后配对、新 DeviceID 和浏览器授权请求中的 ID 都必须在列表内。列表格式错误时 Worker fail closed。
+
+ChatGPT 浏览器授权流程的 `GET /oauth/authorize` 展示 DeviceID 输入页；浏览器提交 OAuth/PKCE 参数和 DeviceID 后创建待批准请求。手机调用 `GET /oauth/device-requests`，header 为 `Authorization: Bearer <deviceToken>`；响应仅包含该设备的未过期请求（最多 20 个），每分钟每设备限流 30 次。每项含 `requestId`、重定向 URI 的 `clientHost`、六位数字 `code` 与 `expiresAt`。新 App 按钮调用 `POST /oauth/device-approve`，body 可为 `{"requestId":"<session UUID>","code":"123456","decision":"approve"}` 或把 `decision` 设为 `reject`；拒绝后浏览器 `/oauth/poll` 返回 `access_denied`。旧版 `{ "code":"123456" }` body 仍可批准。批准码十分钟过期、一次使用；D1 只保存 `PAIRING_SECRET` 派生的哈希及 AES-GCM 临时密文，密文使用 session ID 作附加认证数据，批准/拒绝后清除。不要把该码当作 token。浏览器批准后通过 `/oauth/poll` 继续标准 OAuth 授权码交换。
+
 MCP 令牌可排队有限手机动作，但执行始终受 Android 本机独立开关与审批模式约束。默认“始终审批”会逐次确认；本机“自动允许（包括高风险操作）”会跳过 App 内确认，仍不能绕过本机授权开关、系统权限、文件选择器或相机界面。Worker/MCP 无法读取或修改审批模式。
 
 每设备最多一个待处理动作；两分钟后过期。参数和结果以 JSON 临时存储在 D1：未处理参数会在手机下一次轮询、后续请求或五分钟 Cron 清理时删除；MCP 一次性读取终态结果后立即删除该行。未消费的结果正文在完成约 10–15 分钟后清除，终态/过期行在 24 小时后清理。短信正文和屏幕文字会经过此 Worker 队列。
 
-## Android App：GitHub PAT 验证
+## 可选 VoidID / VoidNexus 身份链接
 
-App 将输入框内容以 HTTPS 提交给当前 Worker；Worker 使用它调用 GitHub `GET /user`，将返回的数值账号 ID 绑定到新设备，或在认领/MCP 模式下与设备当前绑定账号比对。PAT 不会保存到 D1 或授权响应，App 在提交时清空输入框。建议创建仅含 `read:user` 的 classic PAT，并只向你信任的 Worker 地址提交。
-
-```http
-POST /v1/auth/github/pat
-Authorization: Bearer <existing-deviceToken>  # claim/mcp 模式
-Content-Type: application/json
-```
-
-```json
-{"mode":"pair","githubPat":"<GitHub PAT>","pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
-```
-
-已绑定设备签发 MCP token 时，提交 `{"mode":"mcp","githubPat":"<GitHub PAT>","deviceId":"<device UUID>"}`，并在认证头中提供该设备当前的写令牌。旧版设备认领时提交 `{"mode":"claim","githubPat":"<GitHub PAT>"}`，认证头使用旧设备令牌；成功后该令牌立即轮换。该接口仅用于 Android 端 PAT 验证；Remote MCP OAuth 保持独立。
-
-## GitHub Device Flow 登录（兼容接口）
-
-```http
-POST /v1/auth/github/device
-Authorization: Bearer <existing-deviceToken>  # claim/mcp 模式
-Content-Type: application/json
-```
-
-```json
-{"mode":"pair","pairingSecret":"<PAIRING_SECRET>","label":"My Android phone"}
-```
-
-已绑定设备单独申请 MCP token：提交 `{"mode":"mcp","deviceId":"<device UUID>"}`，并在认证头中提供该设备当前写令牌。旧版设备可用其现有设备令牌提交 `{"mode":"claim"}`，并在 GitHub 验证后认领；成功时旧写令牌立即失效并返回轮换后的 `deviceToken`。该 Device Flow 仅为旧版兼容接口；Android 当前使用 PAT。
-
-启动响应 `201` 包含 `sessionId`、`userCode`、`verificationUri`、`expiresIn`、`intervalSeconds` 和 `purpose`。用户在 GitHub 输入验证码后，App 按返回间隔提交 `POST /v1/auth/github/poll`，body 为 `{"sessionId":"<UUID>"}`。授权成功后会话只可消费一次：配对返回 `deviceId` 和 `deviceToken`；MCP 登录返回有效 30 天的 `mcpToken` 与 `expiresAt`。MCP token 丢失或过期后可重新登录；新签发 token 会撤销同设备的旧 MCP token。
-
-## VoidID / VoidNexus 登录（可选）
-
-`GET /v1/auth/providers` 只在必需 secret 与 callback URI 有效，且 Worker 服务端探测 `https://account.boomdee.dpdns.org/api/health` 和 OIDC discovery 成功时返回 `voidnexus`。它直接由 Worker 发出 HTTPS 请求，不依赖浏览器对 VoidNexus 的 CORS 许可；上游失败、重定向或 issuer/endpoints/PKCE/JWKS 能力不匹配时返回 `{ "providers": [] }`，App 应隐藏入口。client secret 永不返回给 Android。
+VoidID/VoidNexus 链接是可选身份功能，不是 `/v1/pair`、`/oauth/authorize` 或手机 inbox 批准的前置条件；当前 DeviceID 流程不调用这些 link/pair 接口，也不要求 PAT 或身份提供商登录。`GET /v1/auth/providers` 只在配置完整、Worker 服务端健康检查与 OIDC discovery 成功时返回 `voidnexus`；不可用时返回 `{ "providers": [] }`。client secret 永不返回给 Android。
 
 ID token 验签只接受 discovery 声明且实现固定白名单内的 `RS256` 或 `EdDSA`：前者限 RSA 至少 2048 位并使用 PKCS#1 v1.5/SHA-256，后者限 `OKP/Ed25519`。签名算法必须匹配唯一 `kid` 对应的 JWKS 公钥类型；若 key 声明 `alg`、`use` 或 `key_ops`，这些字段也必须与验签用途相符。`none`、未知算法、重复或不匹配的 key 均拒绝。每次 callback 重新获取当前 JWKS，因此按上游公布的新 `kid` 完成密钥轮换；不使用旧 key 作为失败回退。
 
-链接现有设备时，App 先把当前 GitHub owner 的 PAT 发给 `POST /v1/auth/github/reauth`；Worker 重新核验数值账号 ID，并仅在 D1 保存 reauth token 的哈希。`POST /v1/auth/voidnexus/link/start` 用该 token 创建带随机 state、nonce 和 PKCE S256 的 OIDC 会话，reauth proof 与会话在同一 D1 batch 中一次性消费。配对新设备使用 `POST /v1/auth/voidnexus/pair/start`，仍需要原有配对密钥。
+若管理者选择启用可选现有账号链接，`POST /v1/auth/github/reauth` 会用当前设备写令牌和 owner 的 GitHub PAT 重新核验数值账号 ID；后续 OIDC link 使用随机 state、nonce 与 PKCE S256。旧版 VoidNexus pair 路径仍单独保留以兼容旧客户端，但不属于当前 Android 的新配对/授权流程。
 
-浏览器返回 `/v1/auth/voidnexus/callback` 后，Android 通过 status 接口轮询。`authenticated` 只表示 OIDC 身份已验证，并不代表绑定已写入。链接确认 body 为 `{"sessionId":"<UUID>","confirmed":true}`，认证头必须是当前设备写令牌；取消时 `confirmed:false`。新设备确认 body 还包括 `pairingSecret`，且由 D1 原子消费会话，避免同一确认签发多个设备令牌。
+浏览器回调 `/v1/auth/voidnexus/callback` 后，状态接口中的 `authenticated` 仅表示 OIDC 身份已验证，不代表绑定已写入。可选链接需由当前设备写令牌明确确认；旧版 pair 确认仍使用其原配对凭据，避免重复消费会话签发多个设备令牌。
 
-身份键固定为 `(issuer, sub)`。邮箱和显示名只在短期状态中用于用户核对，不保存为身份映射、不参与账号合并。绑定前必须以既有 GitHub PAT 重新认证；只有用户明确确认后才写入关系。若该 subject 已属于其他 GitHub 数值 owner，Worker 返回 `409 identity_owner_conflict`，不会覆盖关系。现有 Remote MCP OAuth、GitHub Device Flow、PAT 配对、设备令牌及 MCP token 流程保持独立。
+身份键固定为 `(issuer, sub)`。邮箱和显示名仅在短期状态中用于核对，不保存为身份映射，也不参与账号合并。可选链接仅在重新认证并明确确认后写入关系；若该 subject 已属于其他 GitHub 数值 owner，Worker 返回 `409 identity_owner_conflict`，不会覆盖关系。新 DeviceID 配对与标准 Remote MCP OAuth 独立于该链接；旧 GitHub PAT/Device Flow 认证端点除显式 reauth 外均停用。
 
 ## 上传快照
 
@@ -165,15 +140,16 @@ Content-Type: application/json
 
 | HTTP | 错误 | 含义 |
 | --- | --- | --- |
-| `400` | `invalid_json` / `invalid_context` / `invalid_action` / `invalid_result` / `invalid_request_id` / `invalid_webhook_config` / `body_too_large` | body 无法解析、字段/类型不符合约束或超过长度。 |
-| `401` | `unauthorized` / `invalid_credentials` / `github_reauthentication_required` / `github_pat_invalid` | bearer token、配对 secret 或短期 GitHub reauth proof 无效/已消费。 |
-| `404` | `not_found` | 未知 endpoint 或动作请求已被消费/清理。 |
-| `403` | `github_identity_mismatch` | PAT 所属 GitHub 数值账号与当前设备 owner 不匹配。 |
-| `409` | `action_pending` / `already_closed` / `device_already_linked` / `identity_owner_conflict` | 有待处理动作、操作已提交，或该 VoidID subject 已属于另一 GitHub owner。 |
-| `410` | `github_login_required` / `github_session_expired` / `identity_confirmation_expired` | 旧配对 API 已退役，或短期登录/确认会话已过期或消费。 |
-| `429` | `rate_limited` / `poll_too_soon` | 登录启动按 IP 限流，或未到 GitHub 要求的轮询间隔。 |
+| `400` | `invalid_json` / `invalid_request` / `invalid_device_id` / `invalid_context` / `invalid_action` / `invalid_result` / `invalid_request_id` / `invalid_client_metadata` / `invalid_client_or_redirect_uri` / `invalid_grant` / `invalid_webhook_config` / `body_too_large` | body 无法解析、字段/类型不符合约束、OAuth grant 无效或超过长度。 |
+| `401` | `unauthorized` / `invalid_credentials` / `github_reauthentication_required` / `github_pat_invalid` | bearer token 或可选身份链接的短期认证凭据无效/已消费。 |
+| `404` | `not_found` / `device_not_found` / `device_id_not_found` | 未知 endpoint、设备 ID 未注册或请求已被消费/清理。 |
+| `403` | `device_id_not_allowed` / `forbidden_origin` / `access_denied` / `github_identity_mismatch` | DeviceID 不在 allowlist、浏览器 Origin 被拒绝、用户拒绝授权或可选链接身份不匹配。 |
+| `409` | `device_id_in_use` / `action_pending` / `already_closed` / `device_already_linked` / `identity_owner_conflict` | DeviceID 冲突、有待处理动作、操作已提交或 subject 已属于另一 owner。 |
+| `410` | `github_auth_disabled` / `invalid_or_expired_code` / `invalid_session` / `session_expired` / `github_login_required` / `identity_confirmation_expired` | 旧认证已停用，或一次性码/会话已过期、消费。 |
+| `429` | `rate_limited` / `poll_too_soon` | 配对、OAuth、inbox 或可选兼容流程超过频率限制。 |
 | `405` | `method_not_allowed` | 方法错误；`Allow` header 列出接受的方法。 |
-| `503` | `github_auth_not_configured` / `github_device_flow_disabled` / `webhook_not_configured` / `database_unavailable` / `voidnexus_unavailable` | 缺少认证/Webhook 配置、GitHub 未启用 Device Flow、数据库不可用，或 VoidNexus 必需配置/健康检查/discovery 未通过。 |
-| `500` | `internal_error` | 未分类服务端错误；不会回显请求内容和密钥。 |
+| `502` | `github_identity_unavailable` | 可选身份链接的 GitHub owner 核验服务不可用。 |
+| `503` | `pairing_not_configured` / `oauth_not_configured` / `whitelist_misconfigured` / `webhook_not_configured` / `database_unavailable` / `voidnexus_unavailable` | Worker 配对/OAuth secret 缺失或过短、白名单格式错误、Webhook/可选 OIDC 不可用或数据库不可用。 |
+| `500` | `pairing_failed` / `device_id_update_failed` / `internal_error` | 配对或 DeviceID 更新失败，或未分类服务端错误；不会回显请求内容和密钥。 |
 
 失败的 Webhook MCP 调用会返回通用文本及状态码，不返回上游正文、URL 或 query token。

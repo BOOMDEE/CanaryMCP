@@ -4,9 +4,9 @@
 
 ## 数据如何流动
 
-新设备配对需要共享配对密钥和粘贴的 GitHub PAT；Worker 调用 GitHub `/user` 验证后，将数值账号 ID 绑定到该设备，不设全局用户白名单。PAT 不写入 D1，也不会返回给 App/MCP。Android 签发设备 MCP token 时需要为同一账号再次提交 PAT；Remote MCP OAuth 使用独立的 GitHub Device Flow，但 OAuth 账号也必须匹配手机批准设备的 GitHub 数值 ID。上下文由用户在 Android 内逐类开启并手动同步 → Worker 用设备写令牌授权上传 → D1 每设备每类仅保存最新一份、最多七天 → REST/MCP 输出前按当前 schema 再验证。独立 MCP token 可读取该设备上下文并排队有限手机动作；执行受 App 独立开关、系统权限和手机本机审批模式控制。默认逐次审批；自动允许只能在手机本机开启，且不能绕过 Android 权限、文件选择器或相机界面。关闭类别会发起删除；撤销设备会删除关联记录。离线删除无法保证立即完成。
+Android 配对请求只携带六位 Base32 DeviceID 和设备标签；不需要 GitHub PAT、GitHub 账号绑定或用户输入的固定配对密钥。`PAIRING_SECRET` 至少 32 字符且只配置在 Worker，用于 OAuth 一次性码哈希/加密和配对限流；不会发送给 Android。ChatGPT OAuth 在浏览器收集 DeviceID，手机 inbox 展示来源与六位一次性码并要求用户明确批准或拒绝。批准码十分钟过期、只可使用一次。自托管 Worker 可用 `WHITELIST` 限定允许的 DeviceID；未设置时配对接口对可访问 Worker 的任何人开放注册，公开部署建议启用白名单。上下文由用户在 Android 内逐类开启并手动同步 → Worker 用设备写令牌授权上传 → D1 每设备每类仅保存最新一份、最多七天 → REST/MCP 输出前按当前 schema 再验证。设备写令牌与 `/mcp` 的资源绑定 OAuth token 分离；MCP token 只能由标准 OAuth 流程签发。手机动作执行受 App 独立开关、系统权限和本机审批模式控制；默认逐次审批，自动允许只能在手机本机开启，且不能绕过 Android 权限、文件选择器或相机界面。关闭类别会发起删除；撤销设备会删除关联记录。离线删除无法保证立即完成。
 
-配对时，App 输入的共享 `PAIRING_SECRET` 与 PAT 会发送到配置的 Worker 根 URL；PAT 验证即使在 Debug 版本也强制 HTTPS。普通本地调试 API 可使用 Android 模拟器本机 HTTP 地址；生产 Worker 地址始终使用 HTTPS。只与自己控制或充分信任的 Worker 配对。
+配对时 App 通过 HTTPS 只向 Worker 发送 DeviceID 与设备标签，不发送 `PAIRING_SECRET`。该 secret 仅由 Worker 使用；`POST /v1/pair` 没有用户密钥认证。DeviceID 是六位 `A–Z`、`2–7` 字符，可在 App 随机更换，Worker 保证唯一。已配置 `WHITELIST` 时，不在名单内的 ID 会被拒绝；未配置时任何能访问 Worker 的人都可注册设备。普通本地调试 API 可使用 Android 模拟器本机 HTTP 地址；生产 Worker 地址始终使用 HTTPS。公开部署应启用白名单。
 
 ## 远程手机动作
 
@@ -38,7 +38,7 @@ Worker 的 D1 动作表暂存 JSON 请求参数和结果（可能含短信正文
 
 ## 存储、访问与删除
 
-- 每台设备有随机 ID、设备标签和 GitHub 数值身份。设备写令牌与 MCP 令牌分离；D1 只存 SHA-256 哈希，Android Keystore 加密保存明文。MCP token 有效 30 天，每台设备只保留一个有效 token；重新登录会原子轮换旧 token。旧版未绑定设备在 GitHub 认领并轮换设备写令牌前，所有云端访问均拒绝，仅可用旧令牌撤销自身。
+- 每台设备有六位 Base32 public DeviceID、设备标签和随机内部 ID。设备写令牌与通过标准 OAuth 签发的 Remote MCP token 分离；D1 只存 token 哈希，Android Keystore 加密保存设备凭证。`/mcp` 仅接受未过期、resource 精确匹配的 OAuth token；GitHub 登录已停用。DeviceID 轮换会原子更新 ID 并删除该设备全部未完成 OAuth session，以阻止旧 ID 的待批准或已批准未兑换请求继续使用。
 - D1 `context_latest` 主键为 `(device_id, category)`，新值覆盖旧值；API/MCP 七天后不返回，Cron 每日清理过期快照。
 - Webhook URL/签名密钥使用 `WEBHOOK_ENCRYPTION_KEY` 做 AES-GCM 加密，关联认证数据包含配置版本和 device ID；密文不由 REST/MCP 返回。
 - Webhook audit 仅记录随机 ID、时间、状态码与成功位，不记录正文、URL、secret 或 response body；30 天后每日清理。
@@ -50,11 +50,11 @@ MCP 可读取配对设备上下文并排队受限手机动作；没有任意 SQL
 
 自定义 Webhook DNS 名称可能由目的地所有者更改解析。应用层目前没有 DNS pinning；目的地语法检查不能证明接收方身份，也不能替用户审计目的地。当前 Wrangler 配置没有 VPC 私网绑定。Cloudflare [Workers 安全模型](https://developers.cloudflare.com/workers/reference/security-model/)说明普通出站 HTTP 由平台代理限制在公网服务或 Worker 自身源站；访问私网服务需要显式的 [VPC Service 绑定](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/)，CanaryMCP 不支持这类绑定。仍应只配置可信的公网 HTTPS 服务；添加自定义代理或 VPC 绑定前必须另行做 SSRF 威胁评估。端点 URL 常含长期 bearer credential，需视同密码。
 
-新设备配对需要至少 32 字符的共享密钥（推荐独立随机 32 字节 base64url）和 GitHub PAT。Worker 通过 GitHub `/user` 获取数值用户 ID 并绑定到设备；MCP OAuth 只会签发与手机批准设备所属 GitHub ID 匹配的令牌。登录启动按 IP 以 D1 计数，每 15 分钟最多 8 次；Device Flow poll 也遵守服务端轮询间隔。旧 `/v1/pair` 恒返回 `410`。这不是对分布式攻击的完整边缘防护，生产环境仍应配置 Cloudflare WAF/rate limiting 并监控异常流量。
+`PAIRING_SECRET` 是 Worker 端配置（至少 32 字符，推荐独立随机 32 字节 base64url），不是用户共享的客户端密钥。Android 配对不发送它；`POST /v1/pair` 只接受 `deviceId` 与 `label`，且由速率限制和可选 `WHITELIST` 约束。未设置白名单时，配对对任何可访问 Worker 的人开放注册。DeviceID 为唯一的六位 Base32 字符，可由手机端轮换；未完成 OAuth session 会随轮换清除。六位数字批准码使用 `PAIRING_SECRET` 派生 SHA-256 哈希保存，十分钟到期、一次性消费，并按设备限流。白名单格式错误时 Worker fail closed；生产仍应配置 Cloudflare WAF/rate limiting 并监控异常流量。
 
 ## 密钥配置与轮换
 
-生产部署需要 GitHub Actions variable `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`（供 Remote MCP OAuth 使用），以及 secrets `CANARYMCP_PAIRING_SECRET`、`WEBHOOK_ENCRYPTION_KEY` 和具备 Worker/D1 权限的 Cloudflare API token。GitHub OAuth App 必须启用 Device Flow；无需固定 GitHub 用户白名单。加密 key 必须为恰好 32 个随机字节的 base64url 字符串。不要把实际密钥放在源码、`wrangler.jsonc`、截图、Issue 或提交里。
+新 ChatGPT 手机批准 OAuth 生产部署需要 Worker Secret `PAIRING_SECRET`（至少 32 字符），另有 Webhook 时需要 `WEBHOOK_ENCRYPTION_KEY`。新配对与手机批准不需要 GitHub OAuth Client ID、GitHub PAT 或 VoidID 登录；旧 GitHub PAT/Device Flow 登录和签发路由返回 410。唯有 `/v1/auth/github/reauth` 作为可选 VoidNexus 身份链接入口保留，不参与新流程。部署中的 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID` 是兼容性可选值：若提供给 Actions workflow，会写入部署配置；Wrangler `keep_vars: false` 维持主线行为，不隐式保留 dashboard-only 变量。自托管可另设 Worker Secret `WHITELIST`，内容为逗号、空格或分号分隔的六位 Base32 DeviceID；公开部署建议设置。不要把真实密钥放在源码、`wrangler.jsonc`、截图、Issue 或提交里。
 
 更换根加密 key 后，原密文不能直接解密。先在 App 删除所有已配置 Webhook，再更新 Worker secret 并重新配置；不要直接替换 key 后假设旧配置仍可用。读写令牌丢失时应撤销/重新配对，而不是写明文数据库。
 

@@ -20,6 +20,34 @@ async function webhookCryptoKey(keyText: string, usage: KeyUsage[]): Promise<Cry
   return crypto.subtle.importKey("raw", stableBuffer, { name: "AES-GCM" }, false, usage);
 }
 
+async function oauthPairingCryptoKey(secret: string, usage: KeyUsage[]): Promise<CryptoKey> {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(`canarymcp:oauth-pairing:v1:${secret}`));
+  return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, usage);
+}
+
+export async function encryptOAuthPairingCode(code: string, secret: string, sessionId: string): Promise<string> {
+  const key = await oauthPairingCryptoKey(secret, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const additionalData = encoder.encode(`canarymcp:oauth-pairing:v1:${sessionId}`);
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData }, key, encoder.encode(code));
+  const combined = new Uint8Array(iv.length + ciphertext.byteLength);
+  combined.set(iv);
+  combined.set(new Uint8Array(ciphertext), iv.length);
+  return `v1.${toBase64Url(combined)}`;
+}
+
+export async function decryptOAuthPairingCode(value: string, secret: string, sessionId: string): Promise<string> {
+  if (!value.startsWith("v1.")) throw new Error("unsupported_oauth_pairing_ciphertext_version");
+  const combined = fromBase64Url(value.slice(3));
+  if (combined.length < 29) throw new Error("invalid_oauth_pairing_ciphertext");
+  const key = await oauthPairingCryptoKey(secret, ["decrypt"]);
+  const iv = combined.slice(0, 12);
+  const ciphertext = combined.slice(12);
+  const additionalData = encoder.encode(`canarymcp:oauth-pairing:v1:${sessionId}`);
+  const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData }, key, ciphertext);
+  return new TextDecoder().decode(plaintext);
+}
+
 export function createBearerToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return toBase64Url(bytes);

@@ -86,7 +86,7 @@ describe("consumeActionResult", () => {
 });
 
 describe("device and MCP token scopes", () => {
-  it("uses a separate, unexpired GitHub-bound MCP token for read access", async () => {
+  it("uses a separate, unexpired MCP token for read access without a GitHub account requirement", async () => {
     let statement = "";
     let values: unknown[] = [];
     const env = {
@@ -103,7 +103,8 @@ describe("device and MCP token scopes", () => {
     await authenticate(new Request("https://worker.test/mcp", { headers: { authorization: "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }), env, "read");
     expect(statement).toContain("FROM device_mcp_tokens AS t");
     expect(statement).toContain("t.expires_at > ?2");
-    expect(statement).toContain("t.github_user_id = d.github_user_id AND d.github_user_id IS NOT NULL");
+    expect(statement).not.toContain("github_user_id IS NOT NULL");
+    expect(statement).not.toContain("t.github_user_id = d.github_user_id");
     expect(statement).not.toContain("write_token_hash");
     expect(values[2]).toBeNull();
     expect(Date.parse(String(values[1]))).toBeGreaterThan(Date.now() - 5_000);
@@ -163,7 +164,8 @@ describe("device and MCP token scopes", () => {
     } as unknown as Env;
     const request = new Request("https://worker.test/v1/context", { headers: { authorization: "Bearer bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } });
     await authenticate(request, env, "write");
-    expect(statements[0]).toContain("write_token_hash = ?1 AND github_user_id IS NOT NULL");
+    expect(statements[0]).toContain("write_token_hash = ?1");
+    expect(statements[0]).not.toContain("github_user_id IS NOT NULL");
     expect(statements[0]).not.toContain("device_mcp_tokens");
     await authenticate(request, env, "read");
     expect(statements[1]).toContain("device_mcp_tokens AS t");

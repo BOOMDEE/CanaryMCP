@@ -9,6 +9,24 @@
 
 重要变化按版本与发布日期记录。`0.2.0` 于 2026-11-14 发布，`0.2.1` 已发布；最新版本 `0.3.0` 于 2026-12-13 发布。
 
+## [Unreleased]
+
+### 新增 / Added
+
+- 新设备配对改为 Worker 配对密钥，不再要求 GitHub PAT 或 GitHub 账号绑定；DeviceID 使用六位 RFC 4648 Base32 字符（`A–Z`、`2–7`），Android 可生成新 ID，已配对设备可向 Worker 轮换。
+- ChatGPT OAuth 提供待批准请求 inbox：Android 显示来源域名、六位数字一次性码和到期时间，并为每个请求提供明确的批准/拒绝操作。浏览器轮询能识别拒绝状态；轮换 DeviceID 会取消该设备所有未完成的 OAuth 会话。
+- 自托管 Worker 可通过可选 `WHITELIST` Worker Secret 限制允许配对的 DeviceID；支持逗号、空格或分号分隔，未设置时不启用白名单，配置格式无效时拒绝配对。
+- 新增 D1 migration `0011_device_ids_and_pairing_codes.sql` 与 `0012_oauth_device_requests.sql`；后者保存请求码密文、拒绝状态和 inbox 限流计数。更新 Android 配对/inbox 界面及中英文文档站。
+
+### 安全与隐私 / Security and privacy
+
+- OAuth 批准码以 `PAIRING_SECRET` 派生的 SHA-256 哈希和 AES-GCM 加密密文保存；仅认证设备可读取该设备的未过期请求。批准或拒绝后清除码哈希/密文，并按设备每分钟限流 inbox 读取。DeviceID 冲突时拒绝轮换，轮换 ID 与清除该设备未完成授权在同一 D1 batch 中执行。
+
+### 候选验证 / Candidate checks
+
+- Worker：`npm test` 通过（60 项），`npm run typecheck`、`npm run docs:build` 与 `git diff --check` 均通过；测试加载 D1 migration `0001`–`0012`。
+- 独立 Android 仓库：`assembleDebug` 成功；`testDebugUnitTest` 任务为 `NO-SOURCE`（当前仓库没有 Android 单元测试源）。ARM64 验证环境通过临时 QEMU AAPT2 override 完成；本轮未构建 Release APK 或在实体设备安装验证。
+
 ## [0.3.0] — 2026-12-13
 
 ### 新增 / Added

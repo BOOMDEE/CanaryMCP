@@ -18,6 +18,8 @@ async function database() {
     "migrations/0009_oauth_codes_github_user.sql",
     "migrations/0010_extended_device_actions.sql",
     "migrations/0011_voidnexus_auth.sql",
+    "migrations/0012_device_ids_and_pairing_codes.sql",
+    "migrations/0013_oauth_device_requests.sql",
   ]) sqlite.exec(await readFile(file, "utf8"));
   return sqlite;
 }

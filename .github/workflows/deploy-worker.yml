@@ -38,7 +38,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           PAIRING_SECRET: ${{ secrets.CANARYMCP_PAIRING_SECRET }}
           WEBHOOK_KEY: ${{ secrets.WEBHOOK_ENCRYPTION_KEY }}
-          GITHUB_CLIENT_ID: ${{ vars.CANARYMCP_GITHUB_OAUTH_CLIENT_ID }}
           VOIDNEXUS_ISSUER: ${{ vars.VOIDNEXUS_ISSUER }}
           VOIDNEXUS_HEALTH_URL: ${{ vars.VOIDNEXUS_HEALTH_URL }}
           VOIDNEXUS_CLIENT_ID: ${{ vars.VOIDNEXUS_CLIENT_ID }}
@@ -51,7 +50,6 @@ jobs:
           test -n "${PAIRING_SECRET:-}" || { echo "Missing CANARYMCP_PAIRING_SECRET secret." >&2; exit 1; }
           test "${#PAIRING_SECRET}" -ge 32 || { echo "CANARYMCP_PAIRING_SECRET must contain at least 32 characters." >&2; exit 1; }
           [[ "${WEBHOOK_KEY:-}" =~ ^[A-Za-z0-9_-]{43}$ ]] || { echo "WEBHOOK_ENCRYPTION_KEY must be 32 random bytes encoded as 43 base64url characters." >&2; exit 1; }
-          test -n "${GITHUB_CLIENT_ID:-}" || { echo "Missing CANARYMCP_GITHUB_OAUTH_CLIENT_ID repository variable." >&2; exit 1; }
           node --input-type=module <<'NODE'
           import { validateOidcEnvironment } from './scripts/prepare-oidc-deploy.mjs';
           validateOidcEnvironment(process.env);
@@ -85,7 +83,8 @@ jobs:
           mv /tmp/wrangler.jsonc wrangler.jsonc
           echo "D1 database is ready."
 
-      - name: Configure GitHub OAuth client
+      - name: Configure legacy GitHub OAuth client when supplied
+        if: ${{ vars.CANARYMCP_GITHUB_OAUTH_CLIENT_ID != '' }}
         env:
           GITHUB_CLIENT_ID: ${{ vars.CANARYMCP_GITHUB_OAUTH_CLIENT_ID }}
         run: |

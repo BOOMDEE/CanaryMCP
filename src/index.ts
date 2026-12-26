@@ -4,8 +4,8 @@ import { z } from "zod";
 import { authenticate, authenticateDeviceForRevocation, consumeActionResult, getAction, getContext, getWebhook, listContext, listWebhookDeliveries, nextAction, toPublicContext, touchDevice } from "./db.js";
 import { ACTIONS, resultWithinLimit, validateActionRequest, validateActionResult, type DeviceAction } from "./actions.js";
 import { decryptWebhookConfig, encryptWebhookConfig, signWebhookBody } from "./security.js";
-import { handleGitHubAuthPoll, handleGitHubAuthStart, handleGitHubPatAuth, handleLegacyPairEndpoint } from "./github-auth.js";
-import { handleOAuthAuthorize, handleOAuthDeviceApprove, handleOAuthPoll, handleOAuthRegistration, handleOAuthToken, oauthMetadata, resourceMetadata } from "./oauth.js";
+import { handleDeviceIdUpdate, handleDevicePair } from "./device-pairing.js";
+import { handleOAuthAuthorize, handleOAuthDeviceApprove, handleOAuthDeviceRequests, handleOAuthPoll, handleOAuthRegistration, handleOAuthToken, oauthMetadata, resourceMetadata } from "./oauth.js";
 import { handleGitHubReauth, handleVoidNexusCallback, handleVoidNexusLinkConfirm, handleVoidNexusLinkStart, handleVoidNexusPairConfirm, handleVoidNexusPairStart, handleVoidNexusProviders, handleVoidNexusStatus } from "./voidnexus-auth.js";
 import { isContextCategory, validateContextInput, validateWebhookConfiguration, validateWebhookMessage } from "./validation.js";
 import { CONTEXT_CATEGORIES, type ContextCategory, type Env } from "./types.js";
@@ -530,6 +530,9 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleGitHubReauth(request, env);
   }
+  if (url.pathname === "/v1/auth/github" || url.pathname.startsWith("/v1/auth/github/")) {
+    return json({ error: "github_auth_disabled" }, 410);
+  }
   if (url.pathname === "/v1/auth/voidnexus/link/start") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleVoidNexusLinkStart(request, env);
@@ -548,6 +551,8 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleVoidNexusPairConfirm(request, env);
   }
+  if (url.pathname === "/v1/pair") return handleDevicePair(request, env);
+  if (url.pathname === "/v1/device/id") return handleDeviceIdUpdate(request, env);
   if (url.pathname === "/.well-known/oauth-authorization-server") {
     if (request.method !== "GET") return methodNotAllowed("GET");
     return oauthMetadata(url);
@@ -562,27 +567,12 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleOAuthDeviceApprove(request, env);
   }
+  if (url.pathname === "/oauth/device-requests") return handleOAuthDeviceRequests(request, env);
   if (url.pathname === "/oauth/poll") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleOAuthPoll(request, env);
   }
   if (url.pathname === "/oauth/token") return handleOAuthToken(request, env);
-  if (url.pathname === "/v1/auth/github/device") {
-    if (request.method !== "POST") return methodNotAllowed("POST");
-    return handleGitHubAuthStart(request, env);
-  }
-  if (url.pathname === "/v1/auth/github/pat") {
-    if (request.method !== "POST") return methodNotAllowed("POST");
-    return handleGitHubPatAuth(request, env);
-  }
-  if (url.pathname === "/v1/auth/github/poll") {
-    if (request.method !== "POST") return methodNotAllowed("POST");
-    return handleGitHubAuthPoll(request, env);
-  }
-  if (url.pathname === "/v1/pair") {
-    if (request.method !== "POST") return methodNotAllowed("POST");
-    return handleLegacyPairEndpoint();
-  }
   if (url.pathname === "/mcp") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     if (!mcpOriginAllowed(request, env)) return json({ error: "forbidden_origin" }, 403);
@@ -619,8 +609,9 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
   }
   if (url.pathname === "/v1/webhook") {
     if (!["GET", "PUT", "DELETE"].includes(request.method)) return methodNotAllowed("GET, PUT, DELETE");
-    const scope = request.method === "GET" ? "read" : "write";
-    const device = await authenticate(request, env, scope);
+    const device = request.method === "GET"
+      ? (await authenticate(request, env, "write")) ?? (await authenticate(request, env, "read"))
+      : await authenticate(request, env, "write");
     if (!device) return json({ error: "unauthorized" }, 401);
     await touchDevice(env, device.id);
     if (request.method === "GET") return webhookStatus(env, device.id);

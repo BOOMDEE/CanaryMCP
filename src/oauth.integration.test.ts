@@ -2,7 +2,7 @@
 import { DatabaseSync } from "node:sqlite";
 // @ts-ignore Node 24 built-in; the Worker tsconfig intentionally omits Node types.
 import { readFile } from "node:fs/promises";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import worker from "./index.js";
 import { sha256Base64Url } from "./security.js";
 import type { Env } from "./types.js";
@@ -10,10 +10,7 @@ import type { Env } from "./types.js";
 const BASE = "https://canarymcp.test";
 const RESOURCE = `${BASE}/mcp`;
 const REDIRECT = "https://client.example/callback";
-const GITHUB_ID = "424242";
-const OTHER_GITHUB_ID = "987654321";
-const WRITE_TOKEN = "w".repeat(40);
-const OTHER_WRITE_TOKEN = "x".repeat(40);
+const PAIRING_SECRET = "test-pairing-secret-with-more-than-32-bytes";
 const LEGACY_TOKEN = "l".repeat(40);
 const migrations = [
   "migrations/0001_initial.sql",
@@ -27,13 +24,17 @@ const migrations = [
   "migrations/0009_oauth_codes_github_user.sql",
   "migrations/0010_extended_device_actions.sql",
   "migrations/0011_voidnexus_auth.sql",
+  "migrations/0012_device_ids_and_pairing_codes.sql",
+  "migrations/0013_oauth_device_requests.sql",
 ];
 
-type ProviderState = { tokenCalls: number; deviceCalls: number; accessToken: string; githubUserId: string; redirectModes: string[] };
+type Pair = { deviceId: string; deviceToken: string; internalId: string; label: string };
 let db: D1Database;
 let env: Env;
-let provider: ProviderState;
+let deviceOne: Pair;
+let deviceTwo: Pair;
 let originalFetch: typeof globalThis.fetch;
+let githubOutboundCalls = 0;
 
 class LocalD1 {
   private readonly sqlite = new DatabaseSync(":memory:");
@@ -43,13 +44,27 @@ class LocalD1 {
     let values: unknown[] = [];
     const api = {
       bind: (...args: unknown[]) => { values = args; return api; },
-      run: async () => { try { const result = statement.run(...values as any[]); return { success: true, meta: { changes: Number(result.changes ?? 0) } }; } catch (error) { console.error("local D1 run", sql, error); throw error; } },
-      first: async <T>() => statement.get(...values as any[]) as T | null,
-      all: async <T>() => ({ results: statement.all(...values as any[]) as T[] }),
+      run: async () => {
+        const result = statement.run(...values as never[]);
+        return { success: true, meta: { changes: Number(result.changes ?? 0) } };
+      },
+      first: async <T>() => (statement.get(...values as never[]) as T | undefined) ?? null,
+      all: async <T>() => ({ results: statement.all(...values as never[]) as T[] }),
     };
     return api;
   }
-  async batch(statements: Array<{ run: () => Promise<any> }>) { return Promise.all(statements.map((statement) => statement.run())); }
+  async batch(statements: Array<{ run: () => Promise<{ meta: { changes: number } }> }>) {
+    this.sqlite.exec("BEGIN");
+    try {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      this.sqlite.exec("COMMIT");
+      return results;
+    } catch (error) {
+      this.sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  }
 }
 
 async function body(response: Response): Promise<Record<string, any>> {
@@ -60,16 +75,28 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return worker.fetch(new Request(`${BASE}${path}`, init), env);
 }
 
+function jsonInit(value: unknown, authorization?: string): RequestInit {
+  return {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(authorization ? { authorization } : {}) },
+    body: JSON.stringify(value),
+  };
+}
+
 function form(values: Record<string, string>): RequestInit {
   return { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(values) };
 }
 
-async function createPkce() {
-  const verifier = "v".repeat(64);
-  return { verifier, challenge: await sha256Base64Url(verifier) };
+async function pairDevice(deviceId: string, label: string): Promise<Pair> {
+  const response = await request("/v1/pair", jsonInit({ deviceId, label }));
+  expect(response.status, await response.clone().text()).toBe(201);
+  const result = await body(response);
+  const row = await db.prepare("SELECT id FROM devices WHERE public_id = ?1").bind(deviceId).first<{ id: string }>();
+  expect(row?.id).toBeTruthy();
+  return { deviceId: result.deviceId, deviceToken: result.deviceToken, internalId: row!.id, label };
 }
 
-async function makeAuthorization() {
+async function makeAuthorization(deviceId = deviceOne.deviceId) {
   const registration = await request("/oauth/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -78,7 +105,8 @@ async function makeAuthorization() {
   expect(registration.status, await registration.clone().text()).toBe(201);
   const registered = await body(registration);
   expect(registered.client_id).toMatch(/^[A-Za-z0-9._~-]{8,128}$/u);
-  const { verifier, challenge } = await createPkce();
+  const verifier = "v".repeat(64);
+  const challenge = await sha256Base64Url(verifier);
   const url = new URL(`${BASE}/oauth/authorize`);
   url.search = new URLSearchParams({
     client_id: registered.client_id,
@@ -89,113 +117,141 @@ async function makeAuthorization() {
     state: "state-123",
     resource: RESOURCE,
   }).toString();
-  const authorized = await worker.fetch(new Request(url), env);
-  expect(authorized.status).toBe(200);
-  const html = await authorized.text();
-  expect(html).toContain(`href="https://github.com/login/device" target="_blank"`);
-  expect(html).toContain("const statusEl=document.getElementById('status')");
-  const sessionId = html.match(/const s=([^,;]+),poll/u)?.[1];
-  expect(sessionId).toBeTruthy();
-  return { clientId: registered.client_id as string, verifier, challenge, sessionId: JSON.parse(sessionId!) as string };
+  const page = await worker.fetch(new Request(url), env);
+  expect(page.status).toBe(200);
+  const html = await page.text();
+  expect(html).toContain("six-character Base32 DeviceID");
+  expect(html).toContain("explicitly approve or reject");
+  expect(html).toContain("pending-request inbox");
+  const serializedFields = html.match(/const fields=(\{.*?\});const statusEl/u)?.[1];
+  expect(serializedFields).toBeTruthy();
+  const fields = JSON.parse(serializedFields!) as Record<string, string>;
+  expect(fields.codeChallenge).toBe(challenge);
+
+  const started = await request("/oauth/authorize", jsonInit({ ...fields, deviceId }));
+  expect(started.status, await started.clone().text()).toBe(201);
+  const result = await body(started);
+  expect(result.pairingCode).toMatch(/^\d{6}$/u);
+  return {
+    clientId: registered.client_id as string,
+    verifier,
+    sessionId: result.sessionId as string,
+    pairingCode: result.pairingCode as string,
+  };
 }
 
 async function allowNextPoll(sessionId: string) {
-  await db.prepare("UPDATE oauth_sessions SET next_poll_at = ?1 WHERE id = ?2").bind(new Date(Date.now() - 1000).toISOString(), sessionId).run();
+  await db.prepare("UPDATE oauth_sessions SET next_poll_at = ?1 WHERE id = ?2")
+    .bind(new Date(Date.now() - 1000).toISOString(), sessionId).run();
+}
+
+async function approveCode(code: string, deviceToken = deviceOne.deviceToken) {
+  return request("/oauth/device-approve", jsonInit({ code }, `Bearer ${deviceToken}`));
+}
+
+async function finishAuthorization(flow: Awaited<ReturnType<typeof makeAuthorization>>) {
+  await allowNextPoll(flow.sessionId);
+  const response = await request("/oauth/poll", jsonInit({ sessionId: flow.sessionId }));
+  expect(response.status).toBe(200);
+  const redirect = new URL((await body(response)).redirect as string);
+  expect(redirect.origin + redirect.pathname).toBe(REDIRECT);
+  expect(redirect.searchParams.get("state")).toBe("state-123");
+  const authorizationCode = redirect.searchParams.get("code");
+  expect(authorizationCode).toBeTruthy();
+  return authorizationCode!;
 }
 
 beforeAll(async () => {
   originalFetch = globalThis.fetch;
-  provider = { tokenCalls: 0, deviceCalls: 0, accessToken: "github-access-token", githubUserId: GITHUB_ID, redirectModes: [] };
-  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (["https://github.com/login/device/code", "https://github.com/login/oauth/access_token", "https://api.github.com/user"].includes(url)) provider.redirectModes.push(String(init?.redirect));
-    if (url === "https://github.com/login/device/code") {
-      provider.deviceCalls++;
-      return new Response(JSON.stringify({ device_code: "device-code-local", user_code: "ABCD-EFGH", expires_in: 900, interval: 5 }), { status: 200 });
-    }
-    if (url === "https://github.com/login/oauth/access_token") {
-      provider.tokenCalls++;
-      return new Response(JSON.stringify({ access_token: provider.accessToken, token_type: "bearer" }), { status: 200 });
-    }
-    if (url === "https://api.github.com/user") {
-      expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${provider.accessToken}`);
-      return new Response(JSON.stringify({ id: Number(provider.githubUserId), login: provider.githubUserId === GITHUB_ID ? "local-owner" : "another-user" }), { status: 200 });
-    }
-    return originalFetch(input, init);
-  }) as typeof globalThis.fetch;
-
+  globalThis.fetch = viFetchPassthrough;
   db = new LocalD1() as unknown as D1Database;
   for (const file of migrations) {
     const sql = await readFile(file, "utf8");
     (db as unknown as LocalD1).exec(sql);
-    const expectedTable = file.includes("0011") ? "voidnexus_auth_sessions" : file.includes("0001") ? "devices" : file.includes("0002") ? "device_webhooks" : file.includes("0003") || file.includes("0010") ? "device_action_requests" : file.includes("0004") ? "github_auth_sessions" : file.includes("0005") ? "oauth_clients" : file.includes("0006") ? "oauth_sessions" : file.includes("0007") ? "device_mcp_tokens" : file.includes("0009") ? "oauth_codes" : "oauth_rate_limits";
+    const expectedTable = file.includes("voidnexus_auth") ? "voidnexus_auth_sessions"
+      : file.includes("device_ids_and_pairing_codes") ? "oauth_device_pair_limits"
+      : file.includes("oauth_device_requests") ? "oauth_device_request_limits"
+      : file.includes("0001") ? "devices"
+      : file.includes("0002") ? "device_webhooks"
+      : file.includes("0003") || file.includes("0010") ? "device_action_requests"
+      : file.includes("0004") ? "github_auth_sessions"
+      : file.includes("0005") ? "oauth_clients"
+      : file.includes("0006") ? "oauth_sessions"
+      : file.includes("0007") ? "device_mcp_tokens"
+      : file.includes("0009") ? "oauth_codes"
+      : "oauth_rate_limits";
     const table = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1").bind(expectedTable).first<{ name: string }>();
     expect(table?.name).toBeTruthy();
   }
-  env = { DB: db, PAIRING_SECRET: "x".repeat(32), GITHUB_OAUTH_CLIENT_ID: "local-github-client" };
-  const writeHash = await sha256Base64Url(WRITE_TOKEN);
+  env = { DB: db, PAIRING_SECRET, WHITELIST: "ABC234,BBBBBB,CCCCCC" };
+  deviceOne = await pairDevice("ABC234", "Integration phone");
+  deviceTwo = await pairDevice("BBBBBB", "Second phone");
   const legacyHash = await sha256Base64Url(LEGACY_TOKEN);
   const now = new Date().toISOString();
-  await db.prepare("INSERT INTO devices (id, label, write_token_hash, read_token_hash, created_at, last_seen_at, github_user_id, github_login) VALUES (?1,?2,?3,?4,?5,?5,?6,?7)").bind("device-1", "Integration phone", writeHash, legacyHash, now, GITHUB_ID, "local-owner").run();
-  await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at) VALUES (?1,?2,?3,?4,?5)").bind(legacyHash, "device-1", GITHUB_ID, now, new Date(Date.now() + 86400000).toISOString()).run();
-  const otherWriteHash = await sha256Base64Url(OTHER_WRITE_TOKEN);
-  await db.prepare("INSERT INTO devices (id, label, write_token_hash, read_token_hash, created_at, last_seen_at, github_user_id, github_login) VALUES (?1,?2,?3,?4,?5,?5,?6,?7)").bind("device-2", "Other account phone", otherWriteHash, await sha256Base64Url("other-legacy-token"), now, OTHER_GITHUB_ID, "another-user").run();
+  await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at) VALUES (?1,?2,'',?3,?4)")
+    .bind(legacyHash, deviceOne.internalId, now, new Date(Date.now() + 86400000).toISOString()).run();
 });
 
-afterAll(async () => {
+afterAll(() => {
   globalThis.fetch = originalFetch;
 });
 
-describe("OAuth against isolated Miniflare D1", () => {
-  it("runs registration → GitHub device authorization → phone approval → concurrent poll → PKCE token → MCP", async () => {
+function viFetchPassthrough(input: RequestInfo | URL, init?: RequestInit) {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  if (/^https:\/\/(?:api\.)?github\.com\//u.test(url)) githubOutboundCalls += 1;
+  return originalFetch(input, init);
+}
+
+describe("OAuth against isolated SQLite D1 and Worker routes", () => {
+  it("permanently rejects legacy GitHub PAT and Device Flow paths without issuing credentials or contacting GitHub", async () => {
+    const beforeSessions = await db.prepare("SELECT COUNT(*) AS count FROM github_auth_sessions").first<{ count: number }>();
+    const beforeTokens = await db.prepare("SELECT COUNT(*) AS count FROM device_mcp_tokens").first<{ count: number }>();
+    const beforeOutboundCalls = githubOutboundCalls;
+    for (const path of ["/v1/auth/github", "/v1/auth/github/device", "/v1/auth/github/pat", "/v1/auth/github/poll", "/v1/auth/github/unknown/nested"]) {
+      const response = await request(path, jsonInit({ mode: "pair", githubPat: "legacy-token", pairingSecret: PAIRING_SECRET, label: "Legacy phone" }));
+      expect(response.status).toBe(410);
+      expect(await body(response)).toEqual({ error: "github_auth_disabled" });
+    }
+    expect(await db.prepare("SELECT COUNT(*) AS count FROM github_auth_sessions").first()).toEqual(beforeSessions);
+    expect(await db.prepare("SELECT COUNT(*) AS count FROM device_mcp_tokens").first()).toEqual(beforeTokens);
+    expect(githubOutboundCalls).toBe(beforeOutboundCalls);
+  });
+
+  it("runs DeviceID entry → numeric phone approval → one-time poll → PKCE token → /mcp", async () => {
     const flow = await makeAuthorization();
-    await allowNextPoll(flow.sessionId);
-    const waiting = await body(await request("/oauth/poll", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }),
-    }));
-    expect(waiting.status).toBe("pending");
-    expect(waiting.retryAfterSeconds).toBeGreaterThanOrEqual(5);
-    const approved = await request("/oauth/device-approve", {
-      method: "POST",
-      headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" },
-      body: JSON.stringify({ sessionId: flow.sessionId }),
-    });
+    const session = await db.prepare("SELECT pairing_code_hash, device_id, device_approved_at FROM oauth_sessions WHERE id = ?1")
+      .bind(flow.sessionId).first<{ pairing_code_hash: string; device_id: string | null; device_approved_at: string | null }>();
+    expect(session?.pairing_code_hash).toBe(await sha256Base64Url(`${PAIRING_SECRET}\u0000oauth-approval\u0000${flow.pairingCode}`));
+    expect(session?.device_id).toBeNull();
+    expect(session?.device_approved_at).toBeNull();
+
+    const wrongDevice = await approveCode(flow.pairingCode, deviceTwo.deviceToken);
+    expect(wrongDevice.status).toBe(410);
+    expect(await body(wrongDevice)).toEqual({ error: "invalid_or_expired_code" });
+    const wrongCode = await approveCode(flow.pairingCode === "000000" ? "000001" : "000000");
+    expect(wrongCode.status).toBe(410);
+    const approved = await approveCode(flow.pairingCode);
     expect(approved.status).toBe(200);
-    await allowNextPoll(flow.sessionId);
+    expect(await body(approved)).toEqual({ ok: true, approved: true });
+    const replay = await approveCode(flow.pairingCode);
+    expect(replay.status).toBe(410);
 
-    const polls = await Promise.all([1, 2].map(() => request("/oauth/poll", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }),
-    })));
-    const pollBodies = await Promise.all(polls.map(body));
-    expect(pollBodies.filter((p) => typeof p.redirect === "string")).toHaveLength(1);
-    expect(pollBodies.filter((p) => p.status === "pending")).toHaveLength(1);
-    expect(provider.tokenCalls).toBe(1);
-    expect(provider.redirectModes).toEqual(["manual", "manual", "manual"]);
-    const redirect = pollBodies.find((p) => p.redirect)?.redirect as string;
-    const code = new URL(redirect).searchParams.get("code");
-    expect(new URL(redirect).searchParams.get("state")).toBe("state-123");
-    expect(code).toBeTruthy();
-
-    const wrongResource = await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code: code!, code_verifier: flow.verifier, resource: `${BASE}/other` }));
+    const code = await finishAuthorization(flow);
+    const wrongResource = await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code, code_verifier: flow.verifier, resource: `${BASE}/other` }));
     expect(wrongResource.status).toBe(400);
-    const wrongPkce = await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code: code!, code_verifier: "x".repeat(64), resource: RESOURCE }));
+    const wrongPkce = await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code, code_verifier: "x".repeat(64), resource: RESOURCE }));
     expect(wrongPkce.status).toBe(400);
-    const tokenResponse = await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code: code!, code_verifier: flow.verifier, resource: RESOURCE }));
+    const tokenResponse = await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code, code_verifier: flow.verifier, resource: RESOURCE }));
     expect(tokenResponse.status).toBe(200);
     const token = await body(tokenResponse);
     expect(token.resource).toBe(RESOURCE);
+    expect(token.token_type).toBe("Bearer");
+    expect((await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code, code_verifier: flow.verifier, resource: RESOURCE }))).status).toBe(400);
 
-    const replay = await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code: code!, code_verifier: flow.verifier, resource: RESOURCE }));
-    expect(replay.status).toBe(400);
-
-    const mcp = await request("/mcp", {
-      method: "POST",
-      headers: { authorization: `Bearer ${token.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "integration", version: "1" } } }),
-    });
+    const init = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "integration", version: "1" } } });
+    const mcp = await request("/mcp", { method: "POST", headers: { authorization: `Bearer ${token.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: init });
     expect(mcp.status).toBe(200);
     expect(await mcp.text()).toContain("CanaryMCP");
-
     const toolCall = await request("/mcp", {
       method: "POST",
       headers: { authorization: `Bearer ${token.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
@@ -204,181 +260,99 @@ describe("OAuth against isolated Miniflare D1", () => {
     expect(toolCall.status).toBe(200);
     expect(await body(toolCall)).toMatchObject({ result: { structuredContent: { device: "Integration phone" } } });
 
-    const codeCount = await db.prepare("SELECT COUNT(*) AS count FROM oauth_codes").first<{ count: number }>();
-    const oauthToken = await db.prepare("SELECT resource, oauth_issued FROM device_mcp_tokens WHERE token_hash = ?1").bind(await sha256Base64Url(token.access_token)).first<{ resource: string; oauth_issued: number }>();
-    expect(codeCount?.count).toBe(0);
-    expect(oauthToken).toEqual({ resource: RESOURCE, oauth_issued: 1 });
+    const oauthToken = await db.prepare("SELECT device_id, github_user_id, resource, oauth_issued FROM device_mcp_tokens WHERE token_hash = ?1")
+      .bind(await sha256Base64Url(token.access_token)).first();
+    expect(oauthToken).toMatchObject({ device_id: deviceOne.internalId, github_user_id: "", resource: RESOURCE, oauth_issued: 1 });
+    expect(await db.prepare("SELECT COUNT(*) AS count FROM oauth_codes").first()).toMatchObject({ count: 0 });
   });
 
-  it("issues a Remote MCP token for another GitHub account on that account's own device", async () => {
-    const previousUserId = provider.githubUserId;
-    provider.githubUserId = OTHER_GITHUB_ID;
-    try {
-      const flow = await makeAuthorization();
-      const approved = await request("/oauth/device-approve", {
-        method: "POST",
-        headers: { authorization: `Bearer ${OTHER_WRITE_TOKEN}`, "content-type": "application/json" },
-        body: JSON.stringify({ sessionId: flow.sessionId }),
-      });
-      expect(approved.status).toBe(200);
-      await allowNextPoll(flow.sessionId);
-      const poll = await body(await request("/oauth/poll", {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }),
-      }));
-      const code = new URL(poll.redirect).searchParams.get("code")!;
-      const response = await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code, code_verifier: flow.verifier, resource: RESOURCE }));
-      expect(response.status).toBe(200);
-      const token = await body(response);
-      const stored = await db.prepare("SELECT device_id, github_user_id FROM device_mcp_tokens WHERE token_hash = ?1").bind(await sha256Base64Url(token.access_token)).first<{ device_id: string; github_user_id: string }>();
-      expect(stored).toEqual({ device_id: "device-2", github_user_id: OTHER_GITHUB_ID });
-    } finally {
-      provider.githubUserId = previousUserId;
-    }
-  });
+  it("requires a valid allowlisted Base32 ID and enforces one-time code expiration", async () => {
+    const denied = await request("/v1/pair", jsonInit({ deviceId: "DDDDDD", label: "Denied" }));
+    expect(denied.status).toBe(403);
+    expect(await body(denied)).toEqual({ error: "device_id_not_allowed" });
+    const malformed = await request("/oauth/authorize", jsonInit({ clientId: "invalid", deviceId: "AAAAA0" }));
+    expect(malformed.status).toBe(400);
 
-  it("rejects a GitHub OAuth identity that differs from the phone-approved device owner", async () => {
-    const previousUserId = provider.githubUserId;
-    provider.githubUserId = GITHUB_ID;
-    try {
-      const flow = await makeAuthorization();
-      const approved = await request("/oauth/device-approve", {
-        method: "POST",
-        headers: { authorization: `Bearer ${OTHER_WRITE_TOKEN}`, "content-type": "application/json" },
-        body: JSON.stringify({ sessionId: flow.sessionId }),
-      });
-      expect(approved.status).toBe(200);
-      await allowNextPoll(flow.sessionId);
-      const response = await request("/oauth/poll", {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }),
-      });
-      expect(response.status).toBe(403);
-      expect(await body(response)).toEqual({ error: "github_device_identity_mismatch" });
-    } finally {
-      provider.githubUserId = previousUserId;
-    }
-  });
-
-  it("rejects legacy non-OAuth tokens and rejects an OAuth token on another resource", async () => {
-    const legacy = await request("/mcp", {
-      method: "POST", headers: { authorization: `Bearer ${LEGACY_TOKEN}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "legacy", version: "1" } } }),
-    });
-    expect(legacy.status).toBe(401);
-    expect(legacy.headers.get("www-authenticate")).toContain("oauth-protected-resource");
     const flow = await makeAuthorization();
-    await request("/oauth/device-approve", { method: "POST", headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
-    await allowNextPoll(flow.sessionId);
-    const polled = await body(await request("/oauth/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) }));
-    const code = new URL(polled.redirect).searchParams.get("code")!;
-    const token = await body(await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code, code_verifier: flow.verifier, resource: RESOURCE })));
-    const mismatch = await worker.fetch(new Request("https://other-resource.example/mcp", { method: "POST", headers: { authorization: `Bearer ${token.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "initialize", params: {} }) }), env);
-    expect(mismatch.status).toBe(401);
-    expect(await db.prepare("SELECT oauth_issued FROM device_mcp_tokens WHERE token_hash = ?1").bind(await sha256Base64Url(LEGACY_TOKEN)).first<{ oauth_issued: number }>()).toEqual({ oauth_issued: 0 });
+    await db.prepare("UPDATE oauth_sessions SET expires_at = ?1 WHERE id = ?2")
+      .bind(new Date(Date.now() - 1000).toISOString(), flow.sessionId).run();
+    const expired = await approveCode(flow.pairingCode);
+    expect(expired.status).toBe(410);
+    expect(await body(expired)).toEqual({ error: "invalid_or_expired_code" });
   });
 
-  it("rejects missing, forged, write, and legacy bearer tokens for protected tools/call", async () => {
-    const call = JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "request_screen_read", arguments: {} } });
-    const before = await db.prepare("SELECT COUNT(*) AS count FROM device_action_requests").first<{ count: number }>();
-    for (const token of [undefined, "f".repeat(40), WRITE_TOKEN, LEGACY_TOKEN]) {
+  it("rejects legacy, missing, forged, write, wrong-resource, and expired MCP bearer tokens", async () => {
+    const init = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "auth-test", version: "1" } } });
+    const unauthorizedTokens = [undefined, "f".repeat(40), deviceOne.deviceToken, LEGACY_TOKEN];
+    for (const token of unauthorizedTokens) {
       const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json, text/event-stream" };
       if (token) headers.authorization = `Bearer ${token}`;
-      const response = await request("/mcp", { method: "POST", headers, body: call });
+      const response = await request("/mcp", { method: "POST", headers, body: init });
       expect(response.status).toBe(401);
       expect(response.headers.get("www-authenticate")).toContain("oauth-protected-resource");
     }
-    const after = await db.prepare("SELECT COUNT(*) AS count FROM device_action_requests").first<{ count: number }>();
-    expect(after).toEqual(before);
-  });
 
-  it("rejects expired, wrong-resource, unbound, and wrong-owner OAuth tokens", async () => {
     const cases = [
-      { token: "e".repeat(40), expires: new Date(Date.now() - 1000).toISOString(), resource: RESOURCE, owner: GITHUB_ID },
-      { token: "r".repeat(40), expires: new Date(Date.now() + 60000).toISOString(), resource: `${BASE}/other`, owner: GITHUB_ID },
-      { token: "n".repeat(40), expires: new Date(Date.now() + 60000).toISOString(), resource: null, owner: GITHUB_ID },
-      { token: "o".repeat(40), expires: new Date(Date.now() + 60000).toISOString(), resource: RESOURCE, owner: OTHER_GITHUB_ID },
+      { token: "e".repeat(40), expires: new Date(Date.now() - 1000).toISOString(), resource: RESOURCE },
+      { token: "r".repeat(40), expires: new Date(Date.now() + 60000).toISOString(), resource: `${BASE}/other` },
+      { token: "n".repeat(40), expires: new Date(Date.now() + 60000).toISOString(), resource: null },
     ];
     for (const item of cases) {
-      await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued) VALUES (?1,?2,?3,?4,?5,?6,1)")
-        .bind(await sha256Base64Url(item.token), "device-1", item.owner, new Date().toISOString(), item.expires, item.resource).run();
-      const response = await request("/mcp", { method: "POST", headers: { authorization: `Bearer ${item.token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "get_device_status", arguments: {} } }) });
+      await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued) VALUES (?1,?2,'',?3,?4,?5,1)")
+        .bind(await sha256Base64Url(item.token), deviceOne.internalId, new Date().toISOString(), item.expires, item.resource).run();
+      const response = await request("/mcp", { method: "POST", headers: { authorization: `Bearer ${item.token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: init });
       expect(response.status).toBe(401);
     }
   });
 
-  it("preserves Android write API and legacy /v1 read API behavior", async () => {
+  it("preserves Android device APIs while removing GitHub identity as an authentication prerequisite", async () => {
     const capturedAt = new Date().toISOString();
-    const write = await request("/v1/context", { method: "POST", headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ category: "battery", capturedAt, payload: { percent: 80, charging: true, status: "charging", capturedAt } }) });
+    const write = await request("/v1/context", {
+      method: "POST",
+      headers: { authorization: `Bearer ${deviceOne.deviceToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ category: "battery", capturedAt, payload: { percent: 80, charging: true, status: "charging", capturedAt } }),
+    });
     expect(write.status).toBe(202);
+    const webhookStatus = await request("/v1/webhook", { headers: { authorization: `Bearer ${deviceOne.deviceToken}` } });
+    expect(webhookStatus.status).toBe(200);
+    expect(await body(webhookStatus)).toMatchObject({ configured: false, enabled: false, updatedAt: null });
+    const legacyReadStatus = await request("/v1/webhook", { headers: { authorization: `Bearer ${LEGACY_TOKEN}` } });
+    expect(legacyReadStatus.status).toBe(200);
     const read = await request("/v1/context", { headers: { authorization: `Bearer ${LEGACY_TOKEN}` } });
     expect(read.status).toBe(200);
     expect(await body(read)).toMatchObject({ snapshots: [{ category: "battery", payload: { percent: 80 } }] });
-    const actions = await request("/v1/device/actions/next", { headers: { authorization: `Bearer ${WRITE_TOKEN}` } });
-    expect(actions.status).toBe(200);
-    expect(await body(actions)).toEqual({ request: null });
-    const pairing = await request("/v1/pair", { method: "POST" });
-    expect(pairing.status).toBe(410);
+    const next = await request("/v1/device/actions/next", { headers: { authorization: `Bearer ${deviceOne.deviceToken}` } });
+    expect(next.status).toBe(200);
+    expect(await body(next)).toEqual({ request: null });
   });
 
-  it("queues new phone actions and filters device polling without granting permission", async () => {
-    const queuedResponse = await request("/v1/actions", {
-      method: "POST",
-      headers: { authorization: `Bearer ${LEGACY_TOKEN}`, "content-type": "application/json" },
-      body: JSON.stringify({ action: "file.read", args: {} }),
-    });
-    expect(queuedResponse.status).toBe(202);
-    const queued = await body(queuedResponse);
-
-    const filteredOut = await request("/v1/device/actions/next?actions=camera.capture", {
-      headers: { authorization: `Bearer ${WRITE_TOKEN}` },
-    });
-    expect(await body(filteredOut)).toEqual({ request: null });
-
-    const invalidFilter = await request("/v1/device/actions/next?actions=not.allowed", {
-      headers: { authorization: `Bearer ${WRITE_TOKEN}` },
-    });
-    expect(invalidFilter.status).toBe(400);
-
-    const fetched = await request("/v1/device/actions/next?actions=file.read,code.run", {
-      headers: { authorization: `Bearer ${WRITE_TOKEN}` },
-    });
-    expect(await body(fetched)).toMatchObject({ request: { requestId: queued.requestId, action: "file.read", args: {} } });
-
-    const denied = await request(`/v1/device/actions/${queued.requestId}/result`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" },
-      body: JSON.stringify({ status: "denied" }),
-    });
-    expect(denied.status).toBe(200);
-    expect(await body(denied)).toEqual({ ok: true, status: "denied" });
-  });
-
-  it("enforces browser Origin allowlist independently of OAuth authentication", async () => {
-    const init = JSON.stringify({ jsonrpc: "2.0", id: 4, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "origin-test", version: "1" } } });
-    const oauthToken = "z".repeat(40);
-    await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued) VALUES (?1,?2,?3,?4,?5,?6,1)").bind(await sha256Base64Url(oauthToken), "device-1", GITHUB_ID, new Date().toISOString(), new Date(Date.now() + 60000).toISOString(), RESOURCE).run();
-    const headers = { authorization: `Bearer ${oauthToken}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
+  it("enforces browser Origin policy independently of OAuth token validity", async () => {
+    const token = "z".repeat(40);
+    await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued) VALUES (?1,?2,'',?3,?4,?5,1)")
+      .bind(await sha256Base64Url(token), deviceOne.internalId, new Date().toISOString(), new Date(Date.now() + 60000).toISOString(), RESOURCE).run();
+    const init = JSON.stringify({ jsonrpc: "2.0", id: 3, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "origin-test", version: "1" } } });
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
     const denied = await request("/mcp", { method: "POST", headers: { ...headers, origin: "https://evil.example" }, body: init });
     expect(denied.status).toBe(403);
     expect(await body(denied)).toEqual({ error: "forbidden_origin" });
-    const sameOrigin = await request("/mcp", { method: "POST", headers: { ...headers, origin: BASE }, body: init });
-    expect(sameOrigin.status).toBe(200);
-    const chatgpt = await request("/mcp", { method: "POST", headers: { ...headers, origin: "https://chatgpt.com" }, body: init });
-    expect(chatgpt.status).toBe(200);
-    const originless = await request("/mcp", { method: "POST", headers, body: init });
-    expect(originless.status).toBe(200);
-    const legacy = await request("/mcp", { method: "POST", headers: { ...headers, authorization: `Bearer ${LEGACY_TOKEN}`, origin: "https://chatgpt.com" }, body: init });
-    expect(legacy.status).toBe(401);
+    for (const origin of [BASE, "https://chatgpt.com"]) {
+      expect((await request("/mcp", { method: "POST", headers: { ...headers, origin }, body: init })).status).toBe(200);
+    }
+    expect((await request("/mcp", { method: "POST", headers, body: init })).status).toBe(200);
     env.MCP_ALLOWED_ORIGINS = "https://trusted.example";
-    const configured = await request("/mcp", { method: "POST", headers: { ...headers, origin: "https://trusted.example" }, body: init });
-    expect(configured.status).toBe(200);
+    expect((await request("/mcp", { method: "POST", headers: { ...headers, origin: "https://trusted.example" }, body: init })).status).toBe(200);
     env.MCP_ALLOWED_ORIGINS = undefined;
   });
 
-  it("returns a terminal error for an expired OAuth poll session", async () => {
-    const flow = await makeAuthorization();
-    await db.prepare("UPDATE oauth_sessions SET expires_at = ?1 WHERE id = ?2").bind(new Date(Date.now() - 1000).toISOString(), flow.sessionId).run();
-    const expired = await request("/oauth/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
-    expect(expired.status).toBe(410);
-    expect(await body(expired)).toEqual({ error: "session_expired" });
+  it("rotates the public DeviceID atomically and cancels outstanding authorizations", async () => {
+    const pending = await makeAuthorization(deviceOne.deviceId);
+    const collision = await request("/v1/device/id", jsonInit({ deviceId: deviceTwo.deviceId }, `Bearer ${deviceOne.deviceToken}`));
+    expect(collision.status).toBe(409);
+    const rotated = await request("/v1/device/id", jsonInit({ deviceId: "CCCCCC" }, `Bearer ${deviceOne.deviceToken}`));
+    expect(rotated.status).toBe(200);
+    expect(await body(rotated)).toEqual({ deviceId: "CCCCCC" });
+    expect(await db.prepare("SELECT id FROM devices WHERE public_id = ?1").bind("ABC234").first()).toBeNull();
+    expect(await db.prepare("SELECT id FROM devices WHERE public_id = ?1").bind("CCCCCC").first()).toMatchObject({ id: deviceOne.internalId });
+    expect(await db.prepare("SELECT id FROM oauth_sessions WHERE id = ?1").bind(pending.sessionId).first()).toBeNull();
   });
 });

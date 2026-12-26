@@ -3,18 +3,18 @@
 ## 需要什么
 
 - Node.js 22.12 或更新版本，用于 Worker、Vitest 5 与文档站。
-- Android Studio、JDK 17 和 Android SDK 35 仅在构建独立的 Android App 时需要；源码与 APK 下载位于 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)，最低支持 Android 8.0（API 26）。
+- Android Studio、JDK 17 和 Android SDK 35 仅在构建独立 Android App 时需要；源码与 APK 下载位于 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)，最低支持 Android 8.0（API 26）。
 - Cloudflare Workers 与 D1 账号仅在部署 Worker 时需要。
 
 ## 本地启动 Worker
 
-在仓库根目录安装锁定依赖、准备本地 secret 并迁移本地 D1：
+在仓库根目录安装锁定依赖、准备本地配置并迁移本地 D1：
 
 ```bash
 npm ci
 cp .dev.vars.example .dev.vars
-# 编辑 .dev.vars：为 PAIRING_SECRET 和 WEBHOOK_ENCRYPTION_KEY 分别填写独立随机值；仅在本地测试 Remote MCP OAuth 时配置启用 Device Flow 的 GitHub OAuth App Client ID，无需全局用户白名单。
-# 每个值应为 43 个字符；不要使用模板中的占位符作为实际 secret。
+# 设置仅供 Worker 使用的 PAIRING_SECRET 与 WEBHOOK_ENCRYPTION_KEY；Android 不输入或发送 PAIRING_SECRET。
+# 自托管可选设置 WHITELIST=ABC234,BBBBBB。
 npm run db:local
 npm run dev
 ```
@@ -37,16 +37,17 @@ printf 'WEBHOOK_ENCRYPTION_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_' |
 线上密钥必须另行生成并保存在 Cloudflare/GitHub secret 管理中。该 key 用 AES-GCM 加密 D1 中的 Webhook URL 与签名密钥；丢失后旧配置无法解密，轮换需要重新配置 Webhook。
 :::
 
-## Android App 源码与下载
+## Android 配对
 
-Android App 源码和签名 APK Release 已迁至 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。本 Worker 仓库不再包含 Android 源码或提供 APK 下载；构建方式见[新仓库 README](https://github.com/BOOMDEE/CanaryMCP-Android#中文)。首次配对时，在 App 中填写 Worker 根 URL（不要追加 `/mcp`）、设备标签和 `PAIRING_SECRET`，再使用 GitHub PAT 完成设备验证；配对密钥只应发送给你信任的 HTTPS Worker。
+Android App 源码和签名 APK Release 位于 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。在 App 中填写 Worker 根 URL（不要追加 `/mcp`）和设备标签。App 显示六位 Base32 DeviceID，可随时随机更换；配对请求只发送 DeviceID 与标签，不要求 GitHub PAT、身份提供商登录或用户输入的固定配对密钥。`PAIRING_SECRET` 只保存在 Worker 服务端，用于 OAuth 一次性码保护和限流。
 
+自托管可在 Worker Secret `WHITELIST` 中设置逗号、空格或分号分隔的六位 Base32 DeviceID。未设置时允许自助注册；公开部署建议配置白名单。Debug 模拟器连接本机 Worker 时可使用 `http://10.0.2.2:8787`，Release 必须使用 HTTPS。
 
-## VoidID 登录（可选）
+## 用手机批准 ChatGPT OAuth
 
-VoidID 入口只会在 Worker 配齐 `VOIDNEXUS_ISSUER`、`VOIDNEXUS_HEALTH_URL`、OAuth client ID/secret、精确 callback URI，且服务端健康检查与 OIDC discovery 验证成功时显示。Worker 会服务端请求 VoidNexus，因此浏览器 CORS 不参与可用性判断。Draft PR 不改 Wrangler 生产配置；生产启用前，须由维护者在 VoidNexus 登记该 Worker 的 callback，并在 Worker secret 管理中配置真实 client secret。
+在 ChatGPT OAuth 浏览器授权页输入 App 显示的 DeviceID。手机 inbox 会展示请求来源、六位数字一次性码和到期时间；核对后明确选择批准或拒绝。批准码十分钟有效且只能使用一次；没有手机批准，授权不会完成。更换 DeviceID 会取消该设备未完成的 OAuth 授权会话。
 
-未配对手机仍需要配对密钥；首次 VoidID 登录会查找已显式绑定到 GitHub owner 的 VoidID。已配对用户必须重新提交与当前设备 owner 匹配的 GitHub PAT，完成 VoidID 登录后再核对 subject 和 GitHub 账号并点按“确认关联”。邮箱只作显示核对，不参与身份匹配；取消不会变更设备 owner、设备令牌或 MCP 令牌。操作细节见 [API 参考](/guide/api-reference)。
+VoidID/VoidNexus 身份链接（如果 Worker 管理者启用）是独立的可选功能，不是设备配对或 ChatGPT OAuth 批准的前置条件。新流程不需要 GitHub 账号绑定或重复粘贴 PAT。
 
 ## 选择数据并同步
 
@@ -56,20 +57,20 @@ VoidID 入口只会在 Worker 配齐 `VOIDNEXUS_ISSUER`、`VOIDNEXUS_HEALTH_URL`
 
 ## 连接 MCP 客户端
 
-MCP token 由单独 GitHub 登录签发，有效期 30 天；每次重新登录会轮换旧 token。登录后点“复制 MCP 令牌”，将 Remote MCP 地址设为 `https://<你的 Worker 域名>/mcp`，并在客户端 HTTP headers 中放入 `Authorization: Bearer <MCP 令牌>`。MCP 可读上下文并排队有限手机动作；执行受 App 独立开关、系统权限与手机本机审批模式控制，默认逐次审批。自动允许只能在手机本机开启，不能由 MCP 更改，也不能绕过系统选择器或相机界面。不要把令牌放进 URL、仓库或不可信工具。详细示例见 [MCP 客户端指南](/guide/mcp-client)。
+MCP 客户端使用标准 OAuth 连接 `https://<你的 Worker 域名>/mcp`，由客户端完成授权并取得绑定到该资源的访问令牌；不需要 GitHub 登录、PAT 或从 Android 手动复制 MCP token。MCP 可读上下文并排队有限手机动作；执行受 App 独立开关、系统权限与手机本机审批模式控制，默认逐次审批。自动允许只能在手机本机开启，不能由 MCP 更改，也不能绕过系统选择器或相机界面。不要把令牌放进 URL、仓库或不可信工具。详细示例见 [MCP 客户端指南](/guide/mcp-client)。
 
 ## 开启 Webhook（可选）
 
-先在 Cloudflare Worker 设置 `WEBHOOK_ENCRYPTION_KEY`，完成新 migration 部署；再在已配对 App 中输入你的 HTTPS Webhook URL，必要时加签名密钥，点“保存并启用 Webhook”。默认关闭。之后 AI 只有在你明确提出发送要求时，才可调用 `send_webhook_message`；它不能选择 URL，也不会读取或附带设备快照。详见 [Webhook 指南](/guide/webhooks)。
+先在 Cloudflare Worker 设置 `WEBHOOK_ENCRYPTION_KEY`，完成数据库 migration 部署；再在已配对 App 中输入 HTTPS Webhook URL，必要时加签名密钥，点“保存并启用 Webhook”。默认关闭。之后 AI 只有在你明确提出发送要求时，才可调用 `send_webhook_message`；它不能选择 URL，也不会读取或附带设备快照。详见 [Webhook 指南](/guide/webhooks)。
 
 ## 常见问题
 
 | 现象 | 检查方式 |
 | --- | --- |
-| 配对提示密钥无效 | Worker 地址是否填根 URL；配对密钥是否与 `.dev.vars` /线上 secret 一致。 |
-| MCP 401 | 确认使用的是 App 复制的 MCP 令牌（不是设备上传令牌），并配置在 `Authorization: Bearer …` 头。 |
-| App 无法连本机 Worker | 模拟器使用 `10.0.2.2`，真机需要开发电脑可访问的 HTTPS 地址；Release 不允许 HTTP。 |
-| 新类别没有数据 | 确认 migration `0002_webhooks_and_context_categories.sql` 已应用，然后开启类别并手动同步。 |
+| 配对失败 | 确认 Worker 已设置服务端 `PAIRING_SECRET`、Worker 根 URL 正确、DeviceID 格式有效；若启用 `WHITELIST`，确认此 ID 在列表内。 |
+| OAuth 未完成 | 确认浏览器输入的 DeviceID 与 App 当前显示的一致，并在手机 inbox 明确批准；过期或更换 ID 后需重新发起。 |
+| MCP 401 | 由 MCP 客户端重新执行标准 OAuth；不要把 Android 设备写令牌当作 MCP token。 |
+| App 无法连本机 Worker | 模拟器使用 `10.0.2.2`；真机需要开发电脑可访问的 HTTPS 地址，Release 不允许 HTTP。 |
 | Webhook 返回不可用 | 检查 `WEBHOOK_ENCRYPTION_KEY` 是否以 Secret 配置、格式是否正确，且设备端设置已保存启用。 |
 
 Cloudflare 官方说明：[Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)；[D1 migration 命令](https://developers.cloudflare.com/workers/wrangler/commands/d1/)。

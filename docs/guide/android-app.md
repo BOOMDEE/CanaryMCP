@@ -39,9 +39,11 @@ Android 端是用户控制的采集器，不会在后台自动扫描或定时上
 
 设备每类只保留最新一份，不保存快照历史；API/MCP 在七天期限后不再返回快照，Worker 每日物理清理过期行。
 
-## GitHub 双验证与令牌
+## DeviceID 配对与 ChatGPT 手机批准
 
-新设备配对时，在隐藏的 PAT 输入框粘贴 GitHub PAT，并填写 Worker 配对密钥；Worker 会将 GitHub 返回的数值 User ID 绑定到该设备，不设全局账号白名单。建议创建仅含 `read:user` 的 classic PAT。App 通过 HTTPS 将 PAT 发给 Worker 核验，Worker 不把它写入 D1 或返回给 App；App 提交时清空输入框。只向你信任的 Worker 地址粘贴 PAT。MCP 不会随配对自动启用：在已配对设备卡片输入与设备相同 GitHub 账号的 PAT 后，App 还会使用当前设备写令牌完成双重校验，签发有效 30 天的 MCP token；每次重新签发会让此前的 MCP token 失效。设备令牌用于 Android 上传/删除和本机动作轮询，MCP 令牌仅用于 MCP 读取与排队动作；所有动作仍受手机本机独立开关、Android 权限及审批模式约束。默认“始终审批”会逐次确认；“自动允许（包括高风险操作）”可跳过 App 内确认，但不能由 Worker/MCP 远程切换，也不能绕过系统文件选择器或相机界面。Android Keystore 加密保存两种 token；D1 只保留各自哈希。旧版设备首次升级后云端访问会暂停；使用原设备令牌和 PAT 做 GitHub 认领，成功会立刻轮换旧写令牌。无法认领时可撤销旧设备后重新配对。此流程要求 Worker 地址为 HTTPS，即使 Debug 版本也不允许通过本地 HTTP Worker 发送 PAT；Remote MCP OAuth 使用独立授权流程，但同样要求 GitHub 账号与手机批准设备绑定的账号一致。
+DeviceID 是六位大写 Base32 字符（`A–Z`、`2–7`），用于识别设备，不是密码或访问令牌。配对只需 Worker 地址和设备标签；Android 只发送 DeviceID 与标签。`PAIRING_SECRET` 至少 32 字符，必须留在 Worker 端，用于 OAuth 码哈希/加密与配对限流，用户不需要在 App 输入或传输固定密钥。App 可随时随机更换 DeviceID；ID 必须唯一，并受自托管 Worker 的 `WHITELIST` 限制（如已配置）。未设置白名单时，任何能访问 Worker 的人都可注册设备；公开部署建议启用 allowlist。更换后，旧 ID 即刻失效，Worker 会取消该设备全部未完成的 OAuth session。
+
+在 ChatGPT 自定义 MCP OAuth 浏览器授权页输入 App 显示的 DeviceID。手机 inbox 会显示请求来源域名、六位数字一次性码和到期时间；核对后点“明确批准此登录请求”或“拒绝此登录请求”，不需要把码再输入手机。批准码十分钟过期且只能使用一次；拒绝或过期时重新开始浏览器授权。手机端保存设备写令牌，D1 只保存令牌哈希；浏览器不会收到设备令牌。
 
 ## 无障碍能力的重要风险
 

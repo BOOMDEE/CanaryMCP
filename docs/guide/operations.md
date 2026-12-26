@@ -2,13 +2,12 @@
 
 ## 仓库结构
 
-- `src/`：Cloudflare Worker REST/MCP 服务、D1 数据访问、安全与校验。
-- `migrations/`：D1 schema。`0001_initial.sql` 初始化设备/快照；`0002_webhooks_and_context_categories.sql` 增加类别与 Webhook 配置/审计/限流；`0009_oauth_codes_github_user.sql` 为 OAuth 授权码绑定 GitHub 数值用户 ID；`0010_extended_device_actions.sql` 扩展手机动作白名单。
-- Android App 源码与 APK Release 位于 [`BOOMDEE/CanaryMCP-Android`](https://github.com/BOOMDEE/CanaryMCP-Android)。
+- `src/`：Cloudflare Worker REST/MCP 服务、D1 存取、安全校验与 OAuth 流程。
+- `migrations/`：版本化 D1 SQL。主线 `0011_voidnexus_auth.sql` 保留 VoidNexus OIDC 数据；设备授权改动排在 `0012_device_ids_and_pairing_codes.sql` 与 `0013_oauth_device_requests.sql`，不得覆盖或重排已发布迁移。
+- Android App 源码与签名 APK Release 位于独立仓库 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。
 - `docs/`：VitePress 中文/英文文档站。
-- `.github/workflows/ci.yml`：Worker 类型检查、单元测试、Wrangler dry-run 与文档构建；Android Debug 构建由独立 App 仓库负责。
+- `.github/workflows/ci.yml`：Worker 检查、Wrangler dry-run 和文档构建；Android 构建由独立 App 仓库负责。
 - `.github/workflows/deploy-worker.yml`：仅手动触发的 Cloudflare Worker/D1 部署。
-- `.github/workflows/deploy-docs.yml`：仅文档改动或手动触发的独立 VitePress 文档 Worker 部署。
 
 ## Worker 与 D1
 
@@ -23,15 +22,25 @@ npm run db:local
 npm run dev
 ```
 
-新 migration 应追加连续编号 SQL 文件，并对旧数据做兼容迁移。先在本地 D1 测试；生产通过 Deploy Worker workflow 应用 migration。Cloudflare 官方提供 [`wrangler d1 migrations apply`](https://developers.cloudflare.com/workers/wrangler/commands/d1/)，此工作流默认按人工 workflow dispatch 运行，不因 push 自动更改生产。
+新 migration 使用连续编号，先在本地 D1 测试。生产 migration 仅由手动 Deploy Worker workflow 应用，不因 push 自动更改生产。可参考 Cloudflare [`wrangler d1 migrations apply`](https://developers.cloudflare.com/workers/wrangler/commands/d1/) 文档。
 
-动态 OAuth 客户端由 `0008_oauth_abuse_limits.sql` 增加 `last_used_at`。每次注册、授权和授权码兑换都会刷新它；每日 Cron 回收 180 天未使用且没有未过期 session/code 的客户端。回收后客户端需重新注册和授权；活跃授权不会被回收。旧行的空 `last_used_at` 回退到 `created_at`，因此不会与已应用的旧 schema 产生冲突。
+动态 OAuth 客户端的活跃状态按 `last_used_at` 维护；每日 Cron 清理 180 天未使用且没有有效授权会话/授权码的客户端。回收后客户端需重新注册和授权，活跃授权不会被回收。
 
-线上 GitHub Actions 需要变量 `CLOUDFLARE_ACCOUNT_ID` 和 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID`（仅用于 Remote MCP OAuth），密钥 `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 和 `WEBHOOK_ENCRYPTION_KEY`。可选的 VoidNexus OIDC 配置来自 Actions variables `VOIDNEXUS_ISSUER`、`VOIDNEXUS_HEALTH_URL`、`VOIDNEXUS_CLIENT_ID`、`VOIDNEXUS_REDIRECT_URI`，以及 secret `VOIDNEXUS_CLIENT_SECRET`；必须全部配置，且 workflow 会校验固定端点、callback 路径、client ID 和 secret 长度。全空时部署不注入任何 OIDC 变量，也不触碰旧 secret；部分或 malformed 配置会在部署前失败。完整配置使用 Wrangler 4.173.1 的 `--secrets-file` 从 runner 上 0600 的临时 JSON 原子上传，成功或失败后都会删除，值不会写入仓库、日志或命令参数。保持 `keep_vars=false`，不依赖 Cloudflare 控制台普通变量。GitHub OAuth App 需启用 Device Flow；无需配置全局 GitHub 用户白名单。API Token 应只授予所需 Workers Scripts Edit 与 D1 Edit 权限。生产 `WEBHOOK_ENCRYPTION_KEY` 请用安全密码生成器产生 32 bytes 并 base64url 编码后，作为 GitHub Secret 添加；不可使用本地示例占位符。Cloudflare 官方：[Workers secrets](https://developers.cloudflare.com/workers/configuration/secrets/)。
+## 部署配置与生产保护
 
-## 文档站开发
+Deploy Worker 需要 Actions variable `CLOUDFLARE_ACCOUNT_ID`，以及 secrets `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 和 `WEBHOOK_ENCRYPTION_KEY`。生产 workflow 会运行检查与构建、按需创建 D1、应用 migrations，再执行部署；此仓库的改动尚未部署。
 
-VitePress 是 npm devDependency，配置采用 TypeScript `.mts` 与 built-in local search：
+`CANARYMCP_PAIRING_SECRET` 至少 32 字符，只配置在 Worker，用于新 OAuth 一次性码保护和限流；Android 配对只发送 DeviceID 与设备标签，不接收该值。自托管可设置 Worker Secret `WHITELIST`，其内容为逗号、空格或分号分隔的六位 Base32 DeviceID。未配置时允许自助注册；公开部署应配置白名单，并在边缘层防范分布式配对滥用。
+
+VoidNexus OIDC 是可选身份链接能力。Actions variables `VOIDNEXUS_ISSUER`、`VOIDNEXUS_HEALTH_URL`、`VOIDNEXUS_CLIENT_ID`、`VOIDNEXUS_REDIRECT_URI` 与 secret `VOIDNEXUS_CLIENT_SECRET` 必须全部配置或全部留空；部分、格式错误或服务端健康检查/discovery 不通过时，部署校验失败。完整配置会验证固定端点、回调路径和密钥要求，并通过 runner 上权限为 0600 的临时 JSON 与 Wrangler `--secrets-file` 上传；无论成功或失败都会清理临时文件，秘密不进入日志、命令参数或仓库。OIDC RS256/EdDSA 验签实现与主线迁移 `0011` 保留。
+
+旧 `CANARYMCP_GITHUB_OAUTH_CLIENT_ID` 只作兼容性可选配置；workflow 若提供才写入部署配置，新设备配对与手机 OAuth 批准不依赖它，也不要求 GitHub PAT 或 GitHub 账号绑定。Wrangler 的 `keep_vars: false` 保持主线原样：部署不隐式保留只存在于 dashboard 的变量，workflow 显式 materialize 其支持的配置。不要把 `keep_vars` 改回 `true`，也不要用旧 workflow 覆盖当前部署流程。
+
+Cloudflare API Token 应仅授予所需 Workers Scripts 与 D1 权限。生产 `WEBHOOK_ENCRYPTION_KEY` 必须是 32 随机字节的 43 字符 base64url 值；切换该密钥前，要在 App 删除并重新配置已保存 Webhook。参见 [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)。
+
+## 文档站
+
+VitePress 使用 `.mts` 配置、中文/英文 locale 和本地全文搜索：
 
 ```bash
 npm run docs:dev
@@ -39,16 +48,16 @@ npm run docs:build
 npm run docs:preview
 ```
 
-开发服务默认显示本地站点地址；`docs:build` 输出到 `docs/.vitepress/dist`。VitePress 根据 Markdown 路径生成页面，语言选择在 `.vitepress/config.mts` 的 `locales` 配置。本站中文默认为 `/`，英文位于 `/en/`。官方：[安装和目录结构](https://vitepress.dev/guide/getting-started)、[i18n](https://vitepress.dev/guide/i18n)、[local search](https://vitepress.dev/reference/default-theme-search)。
+构建输出为 `docs/.vitepress/dist`；中文根路径为 `/`，英文路径以 `/en/` 开头。文档使用独立 `wrangler.docs.jsonc` 和独立部署 workflow，不要拿文档站配置部署应用 Worker。
 
-文档部署使用根目录的 `wrangler.docs.jsonc`，只托管 `docs/.vitepress/dist`，Worker 名称为 `canary-mcp-docs`，域名为 `https://docs.canarymcp.boomdee.dpdns.org`。它与应用的 `wrangler.jsonc`、Worker、D1、R2、OAuth 和生产部署流程完全分离；不要用文档配置部署应用。`Deploy Documentation Worker` workflow 需要标准的 `CLOUDFLARE_API_TOKEN` Secret 和 `CLOUDFLARE_ACCOUNT_ID` Repository variable；缺少任一项时仍完成构建，但会明确跳过部署。
+## Android 与发布检查
 
-## 验证与待补项目
+Android Debug 构建需要 JDK 17+ 和 Android SDK 35；源代码、签名配置与 Release 说明均在独立 Android 仓库。升级必须保留 `com.boomdee.canarymcp` 的 namespace/applicationId、现有 Release 签名，以及 `canary_settings` 偏好文件与 Keystore alias `canary_mcp_token_v1`，以保证已安装 App 的数据和令牌兼容。
 
-项目使用 Node.js 22.12+（Vitest 5 要求）。CI / 本地可验证依赖审计、Worker 类型检查、测试、dry-run、D1 本地 migration 与 VitePress 静态构建。Android CI 在独立 App 仓库运行。单元测试不证明生产 Cloudflare 集成，也不替代真机权限首次授权/拒绝/撤销、不同 MCP 客户端握手和 Webhook 接收方验证测试。
+新配对路径为 `/v1/pair`，只发送 DeviceID/标签；新手机授权通过 OAuth inbox 显示来源和六位数字码并要求用户批准/拒绝。VoidID/VoidNexus 登录链接（若部署启用）与此路径分离、可选，不能作为设备配对或 OAuth 批准的前置条件。旧 GitHub PAT/Device Flow 登录与签发路由 fail closed 并返回 410；仅单独的 `/v1/auth/github/reauth` 仍用于可选身份链接，且新流程不会调用它。
 
-Android 源码与 APK 历史已迁至 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。本仓库的 `v0.3.0` Worker 代码 tag 于 2026-12-13 发布；Android `v0.2.0`、`v0.2.1` 与 `v0.3.0` Release 历史已迁至新仓库。真机验证及正式隐私/分发审查仍以各版本说明为准。
+CI 和本地验证不证明真实 Cloudflare 集成、真机权限授予/拒绝/撤销、MCP 客户端互操作或 Webhook 接收端签名验证。发布前仍应完成真机测试、隐私与数据处理说明、无障碍服务分发政策审查、配对接口边缘层限流与最终 Release 工件检查。
 
 ## Release 记录
 
-Worker 最新代码 tag 为 `v0.3.0`（2026-12-13）。Android APK 下载与历史 Release 位于 [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases)；本仓库旧 Release 页面已转为草稿，不再公开提供 APK。
+Worker 最新代码 tag 为 `v0.3.0`（2026-12-13）。Android APK 下载与历史 Release 位于 [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases)；此仓库不再提供 APK。
