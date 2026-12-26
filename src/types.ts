@@ -1,17 +1,8 @@
-export const CONTEXT_CATEGORIES = [
-  "location",
-  "battery",
-  "usage",
-  "accessibility",
-  "device",
-  "network",
-  "storage",
-] as const;
-
+export const CONTEXT_CATEGORIES = ["location", "battery", "usage", "accessibility", "device", "network", "storage"] as const;
 export type ContextCategory = (typeof CONTEXT_CATEGORIES)[number];
-
 export interface Env {
   DB: D1Database;
+  SCREENSHOTS?: R2Bucket;
   PAIRING_SECRET: string;
   WHITELIST?: string;
   WEBHOOK_ENCRYPTION_KEY?: string;
@@ -23,38 +14,7 @@ export interface Env {
   VOIDNEXUS_CLIENT_SECRET?: string;
   VOIDNEXUS_REDIRECT_URI?: string;
 }
-
-export interface DeviceRecord {
-  id: string;
-  label: string;
-  created_at: string;
-  last_seen_at: string;
-  github_user_id?: string | null;
-  github_login?: string | null;
-}
-
-export interface ContextRecord {
-  category: ContextCategory;
-  payload_json: string;
-  captured_at: string;
-  expires_at: string;
-}
-
-export interface WebhookRecord {
-  encrypted_config: string;
-  enabled: number;
-  updated_at: string;
-}
-
-export interface DeviceActionRecord {
-  id: string;
-  device_id: string;
-  action: string;
-  args_json: string | null;
-  result_json: string | null;
-  status: "pending" | "completed" | "denied" | "failed" | "expired";
-  created_at: string;
-  expires_at: string;
-  completed_at: string | null;
-  result_consumed_at: string | null;
-}
+export interface DeviceRecord { id: string; label: string; created_at: string; last_seen_at: string; github_user_id?: string | null; github_login?: string | null; }
+export interface ContextRecord { category: ContextCategory; payload_json: string; captured_at: string; expires_at: string; }
+export interface WebhookRecord { encrypted_config: string; enabled: number; updated_at: string; }
+export interface DeviceActionRecord { id: string; device_id: string; action: string; args_json: string | null; result_json: string | null; status: "pending" | "completed" | "denied" | "failed" | "expired"; created_at: string; expires_at: string; completed_at: string | null; result_consumed_at: string | null; }

@@ -19,5 +19,11 @@
       "migrations_dir": "migrations"
     }
   ],
+  "r2_buckets": [
+    {
+      "binding": "SCREENSHOTS",
+      "bucket_name": "canary-mcp-screenshots"
+    }
+  ],
   "triggers": { "crons": ["*/5 * * * *"] }
 }

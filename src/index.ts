@@ -78,6 +78,72 @@ async function readJsonBounded(request: Request, maxBytes: number): Promise<unkn
   return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 }
 
+const MAX_SCREENSHOT_BYTES = 1_048_576;
+const SCREENSHOT_RETENTION_MS = 24 * 60 * 60_000;
+
+function jpegDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 9 < bytes.length) {
+    if (bytes[offset] !== 0xff) { offset++; continue; }
+    while (offset < bytes.length && bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (offset + 1 >= bytes.length) break;
+    const length = (bytes[offset] << 8) | bytes[offset + 1];
+    if (length < 2 || offset + length > bytes.length) break;
+    const sof = (marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf);
+    if (sof && length >= 7) {
+      const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+      const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+      return width > 0 && height > 0 && width <= 4096 && height <= 4096 ? { width, height } : null;
+    }
+    offset += length;
+  }
+  return null;
+}
+
+async function readBinaryBounded(request: Request, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(request.headers.get("content-length") ?? 0);
+  if (!Number.isInteger(declared) || declared <= 0 || declared > maxBytes) throw new RangeError("body_too_large");
+  if (!request.body) throw new SyntaxError("missing_body");
+  const reader = request.body.getReader(); const chunks: Uint8Array[] = []; let length = 0;
+  while (true) { const { done, value } = await reader.read(); if (done) break; length += value.byteLength; if (length > maxBytes) { await reader.cancel(); throw new RangeError("body_too_large"); } chunks.push(value); }
+  if (length !== declared) throw new RangeError("invalid_length");
+  const bytes = new Uint8Array(length); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; } return bytes;
+}
+
+async function writeScreenshot(request: Request, env: Env, deviceId: string, id: string): Promise<Response> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(id)) return json({ error: "invalid_request_id" }, 400);
+  if (request.headers.get("content-type")?.toLowerCase().split(";", 1)[0] !== "image/jpeg") return json({ error: "invalid_content_type" }, 415);
+  const row = await getAction(env, deviceId, id);
+  if (!row || row.action !== "screen.capture" || row.status !== "pending" || row.expires_at <= new Date().toISOString()) return json({ error: "not_found" }, 404);
+  let bytes: Uint8Array; try { bytes = await readBinaryBounded(request, MAX_SCREENSHOT_BYTES); } catch (error) { return json({ error: error instanceof RangeError ? "invalid_image_size" : "invalid_image" }, 400); }
+  const dimensions = jpegDimensions(bytes); if (!dimensions) return json({ error: "invalid_jpeg" }, 400);
+  const assetId = crypto.randomUUID(); const objectKey = crypto.randomUUID(); const now = new Date(); const expiresAt = new Date(now.getTime() + SCREENSHOT_RETENTION_MS).toISOString();
+  try {
+    await env.SCREENSHOTS!.put(objectKey, bytes, { httpMetadata: { contentType: "image/jpeg" } });
+    const result = { assetId, uri: `r2://canary-mcp-screenshots/${assetId}`, mimeType: "image/jpeg", width: dimensions.width, height: dimensions.height, sizeBytes: bytes.byteLength };
+    const batch = await env.DB.batch([
+      env.DB.prepare("INSERT INTO screenshot_assets (asset_id, device_id, request_id, object_key, mime_type, width, height, size, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, 'image/jpeg', ?5, ?6, ?7, ?8, ?9)").bind(assetId, deviceId, id, objectKey, dimensions.width, dimensions.height, bytes.byteLength, now.toISOString(), expiresAt),
+      env.DB.prepare("UPDATE device_action_requests SET status = 'completed', result_json = ?1, args_json = NULL, completed_at = ?2 WHERE id = ?3 AND device_id = ?4 AND status = 'pending'").bind(JSON.stringify(result), now.toISOString(), id, deviceId),
+    ]);
+    if (batch[1]?.meta.changes !== 1) {
+      await env.DB.prepare("DELETE FROM screenshot_assets WHERE asset_id = ?1").bind(assetId).run();
+      await env.SCREENSHOTS!.delete(objectKey);
+      return json({ error: "already_closed" }, 409);
+    }
+    return json({ ok: true, status: "completed", result });
+  } catch { await env.SCREENSHOTS!.delete(objectKey); return json({ error: "storage_failed" }, 503); }
+}
+
+async function getScreenshot(env: Env, deviceId: string, assetId: string): Promise<{ body: ArrayBuffer; mimeType: string } | null> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(assetId)) return null;
+  const row = await env.DB.prepare("SELECT object_key, mime_type FROM screenshot_assets WHERE asset_id = ?1 AND device_id = ?2 AND expires_at > ?3").bind(assetId, deviceId, new Date().toISOString()).first<{ object_key: string; mime_type: string }>();
+  if (!row) return null; const object = await env.SCREENSHOTS!.get(row.object_key); if (!object) return null;
+  return { body: await object.arrayBuffer(), mimeType: row.mime_type };
+}
+
 async function writeContext(request: Request, env: Env, deviceId: string): Promise<Response> {
   let input: unknown;
   try {
@@ -301,7 +367,15 @@ async function writeDeviceActionResult(request: Request, env: Env, deviceId: str
   if (!row) return json({ error: "not_found" }, 404);
   const status = body.status as "completed" | "denied" | "failed";
   const result = body.result === undefined ? {} : body.result;
-  if (status === "completed" && (!validateActionResult(row.action as DeviceAction, result) || !resultWithinLimit(result))) return json({ error: "invalid_result" }, 400);
+  const validated = validateActionResult(row.action as DeviceAction, result);
+  if (status === "completed" && (!validated || !resultWithinLimit(result))) return json({ error: "invalid_result" }, 400);
+  if (status === "completed" && row.action === "screen.capture") {
+    const assetId = String(validated!.assetId);
+    const asset = await env.DB.prepare("SELECT mime_type, width, height, size FROM screenshot_assets WHERE asset_id = ?1 AND device_id = ?2 AND request_id = ?3 AND expires_at > ?4")
+      .bind(assetId, deviceId, id, new Date().toISOString())
+      .first<{ mime_type: string; width: number; height: number; size: number }>();
+    if (!asset || validated!.uri !== `r2://canary-mcp-screenshots/${assetId}` || validated!.mimeType !== asset.mime_type || validated!.width !== asset.width || validated!.height !== asset.height || validated!.sizeBytes !== asset.size) return json({ error: "invalid_result" }, 400);
+  }
   if (status !== "completed" && body.result !== undefined && (!validateActionResult(row.action as DeviceAction, result) || !resultWithinLimit(result))) return json({ error: "invalid_result" }, 400);
   const stored = body.result === undefined ? null : JSON.stringify(result);
   const completedAt = new Date().toISOString();
@@ -337,10 +411,14 @@ async function handleMcp(request: Request, env: Env, device: { id: string; label
     },
     async () => queue("screen.read", {}),
   );
+  server.registerTool("request_screen_capture", {
+    description: "Queue a screen JPEG capture only when explicitly requested. The Android app's screen-capture toggle and local approval mode still govern execution; MCP cannot change or bypass them.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, async () => queue("screen.capture", {}));
   server.registerTool("request_screen_action", {
     description: "Queue one screen action only when the user explicitly asks. The phone's local approval mode determines whether an in-app confirmation appears; MCP cannot change or bypass that setting.",
     inputSchema: z.object({
-      action: z.enum(["screen.tap", "screen.swipe", "screen.back", "screen.home", "screen.type"]),
+      action: z.enum(["screen.tap", "screen.swipe", "screen.gesture", "screen.back", "screen.home", "screen.type"]),
       x: z.number().int().min(0).max(10000).optional(),
       y: z.number().int().min(0).max(10000).optional(),
       startX: z.number().int().min(0).max(10000).optional(),
@@ -348,6 +426,7 @@ async function handleMcp(request: Request, env: Env, device: { id: string; label
       endX: z.number().int().min(0).max(10000).optional(),
       endY: z.number().int().min(0).max(10000).optional(),
       durationMs: z.number().int().min(100).max(1500).optional(),
+      points: z.array(z.object({ x: z.number().int().min(0).max(10000), y: z.number().int().min(0).max(10000), tMs: z.number().int().min(0).max(2000) }).strict()).min(2).max(32).optional(),
       text: z.string().min(1).max(500).optional(),
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
@@ -440,6 +519,16 @@ async function handleMcp(request: Request, env: Env, device: { id: string; label
       return webhookToolResult(JSON.stringify(actionPublic(response)), actionPublic(response));
     },
   );
+  server.registerTool("get_phone_screenshot", {
+    description: "Retrieve a private screenshot asset belonging to this paired device for up to 24 hours. The asset URI is never a public URL.",
+    inputSchema: z.object({ assetId: z.string().uuid() }).strict(),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async ({ assetId }) => {
+    const image = await getScreenshot(env, device.id, assetId);
+    if (!image) return webhookToolResult("Screenshot not found or expired.", { error: "not_found" }, true);
+    const bytes = new Uint8Array(image.body); let binary = ""; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { content: [{ type: "image" as const, data: btoa(binary), mimeType: image.mimeType }] };
+  });
   server.tool(
     "read_device_context",
     "Read one context category that this paired device owner explicitly enabled and manually synced. Each category contains at most one latest snapshot and expires after seven days. Choose only the category needed; never infer missing categories.",
@@ -599,6 +688,13 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
     if (allowedActions === null) return json({ error: "invalid_action_filter" }, 400);
     return getDeviceAction(env, device.id, allowedActions);
   }
+  if (url.pathname.startsWith("/v1/device/actions/") && url.pathname.endsWith("/screenshot")) {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    const device = await authenticate(request, env, "write");
+    if (!device) return json({ error: "unauthorized" }, 401);
+    await touchDevice(env, device.id);
+    return writeScreenshot(request, env, device.id, url.pathname.slice("/v1/device/actions/".length, -"/screenshot".length));
+  }
   if (url.pathname.startsWith("/v1/device/actions/") && url.pathname.endsWith("/result")) {
     if (request.method !== "POST") return methodNotAllowed("POST");
     const device = await authenticate(request, env, "write");
@@ -651,6 +747,10 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
     if (request.method !== "DELETE") return methodNotAllowed("DELETE");
     const device = await authenticateDeviceForRevocation(request, env);
     if (!device) return json({ error: "unauthorized" }, 401);
+    const screenshots = await env.DB.prepare("SELECT object_key FROM screenshot_assets WHERE device_id = ?1").bind(device.id).all<{ object_key: string }>();
+    if (screenshots.results.length && !env.SCREENSHOTS) return json({ error: "screenshot_storage_unavailable" }, 503);
+    try { await Promise.all(screenshots.results.map((asset) => env.SCREENSHOTS!.delete(asset.object_key))); }
+    catch { return json({ error: "screenshot_cleanup_failed" }, 503); }
     await env.DB.prepare("DELETE FROM context_latest WHERE device_id = ?1").bind(device.id).run();
     await env.DB.prepare("DELETE FROM devices WHERE id = ?1").bind(device.id).run();
     return json({ ok: true, revoked: true });
@@ -670,6 +770,11 @@ export default {
     const now = new Date().toISOString();
     context.waitUntil(
       Promise.all([
+        (async () => {
+          const expired = await env.DB.prepare("SELECT object_key FROM screenshot_assets WHERE expires_at <= ?1").bind(now).all<{ object_key: string }>();
+          await Promise.all(expired.results.map((row) => env.SCREENSHOTS!.delete(row.object_key)));
+          await env.DB.prepare("DELETE FROM screenshot_assets WHERE expires_at <= ?1").bind(now).run();
+        })(),
         env.DB.prepare("DELETE FROM context_latest WHERE expires_at <= ?1")
           .bind(now).run(),
         env.DB.prepare("UPDATE device_action_requests SET status = 'expired', args_json = NULL, completed_at = ?1 WHERE status = 'pending' AND expires_at <= ?1")

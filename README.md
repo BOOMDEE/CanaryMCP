@@ -16,7 +16,7 @@ CanaryMCP 将 Android 手机与 Cloudflare Worker/D1、Remote MCP 连接：设�
 | 位置 | 经纬度、精度选项、准确度、provider、采集时间 | 大致位置网格化且排除 GPS provider；精确位置需另开系统权限；无后台位置/轨迹。 |
 | 使用情况 | 最近 24 小时最多 15 个活跃应用的包名、前台时长、最近使用时间 | 需要 Android Usage Access 与 App 开关。 |
 | 无障碍快照 | 单个窗口树摘要，节点/文字数量有上限 | 默认关闭；用户须在 App 主动武装一次；2 分钟超时；过滤密码节点文字；仍可能读到敏感屏幕内容，且分发政策未确认。 |
-| 远程屏幕读取/操作 | 当前活动窗口最多 100 个无障碍节点；点按、滑动、返回、Home、输入文字 | 读取与操作分别开关；默认始终审批；自动允许可跳过 App 内确认；需要 Android 无障碍服务。 |
+| 远程屏幕读取/操作/截图 | 当前活动窗口最多 100 个无障碍节点；点按、滑动、规范化多点手势、截图、返回、Home、输入文字 | 读取、操作和截图分别开关；默认始终审批；自动允许可跳过 App 内确认；需要 Android 无障碍服务。截图 JPEG 最多 1 MiB，私有保存 24 小时。 |
 | 短信读取/发送 | 最近最多 20 条短信；可发送单条或分段短信 | 读取与发送分别开关；默认始终审批，自动允许可跳过 App 内确认；读取要求默认短信角色与 `READ_SMS`，发送要求 `SEND_SMS`；系统/安装来源可能拒绝，发送可能收费。 |
 | 手机文件/相机/JavaScript | 用户选定的文本文件读取（最多 12 KiB）或写入（最多 4,000 UTF-8 字节）；系统相机压缩预览（最多 20 KiB）；本机受限 JavaScript | 每项单独开关并遵循本机审批模式；文件须通过 Android 系统选择器选定，相机须在系统界面拍摄；JavaScript 无独立硬内存配额。 |
 | 设备摘要 | 厂商/型号、Android 与 App 版本、语言、时区 | 不读取 IMEI、Android ID、序列号或广告 ID。 |
@@ -34,10 +34,10 @@ CanaryMCP 将 Android 手机与 Cloudflare Worker/D1、Remote MCP 连接：设�
 | `get_webhook_status` | 返回 Webhook 配置/启用状态 | 不返回目标 URL 或签名密钥。 |
 | `get_webhook_delivery_history` | 返回最近十次投递时间与 HTTP 结果 | 不保存/返回正文、目标或密钥。 |
 | `send_webhook_message` | 向 App 所有者已设置的唯一目标发送 `title` 和 `message` | 只有用户明确要求发送时才调用；AI 不能给 URL、附带设备数据或修改 header。每设备每分钟最多 5 次、每小时最多 20 次。 |
-| `request_screen_read` / `request_screen_action` | 请求读取屏幕或执行一个屏幕动作 | 仅在用户明确要求时调用；执行遵循手机本机审批模式（默认始终审批）。 |
+| `request_screen_read` / `request_screen_capture` / `request_screen_action` | 请求读取、截图或执行一个屏幕动作 | 仅在用户明确要求时调用；执行遵循手机本机审批模式（默认始终审批）。gesture 坐标为 0..10000，最多 32 点、首点 tMs=0、末点不超过 2000ms。 |
 | `request_sms_read` / `request_sms_send` | 请求读取最多 20 条短信或发送短信 | 仅在用户明确要求时调用；读取/发送分别授权，审批由手机本机模式决定。 |
 | `request_phone_file_read` / `request_phone_file_write` / `request_phone_camera_capture` / `run_phone_javascript` | 请求读写已选文件、拍摄预览或运行受限 JavaScript | 仅在用户明确要求时调用；独立开关和本机审批模式适用，文件选择与拍摄仍由 Android 系统界面控制。 |
-| `get_phone_action_result` | 获取手机动作执行状态和结果 | MCP 一次性读取终态结果；请求与结果有短期保留。 |
+| `get_phone_action_result` / `get_phone_screenshot` | 获取手机动作状态/元数据，或读取 24 小时内的私有截图 | 截图结果只返回 assetId、`r2://` URI 和尺寸等元数据；图片通过绑定设备校验的 MCP image content 返回，不公开 R2 URL。 |
 
 Webhook 默认关闭。目标必须是 HTTPS/DNS 主机名（443），拒绝常见 IP 字面量、内网名称、用户名密码和重定向；配置以 AES-GCM 加密在 D1 中保存，可选 HMAC-SHA256 签名。当前 Worker 没有私网 VPC 绑定，依赖 Cloudflare 普通出站代理限制；应用自身不做 DNS pinning，因此只应配置可信的公网服务。详情和风险边界见[安全说明](docs/guide/privacy-security.md)与[Webhook 指南](docs/guide/webhooks.md)。
 
