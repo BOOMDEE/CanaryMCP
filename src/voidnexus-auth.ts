@@ -657,14 +657,23 @@ export async function handleVoidNexusLinkConfirm(request: Request, env: Env): Pr
       `INSERT OR IGNORE INTO voidnexus_identity_links (issuer, subject, github_user_id, github_login, linked_at, linked_by_device_id)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6
        WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?6 AND github_user_id = ?3)
-         AND EXISTS (SELECT 1 FROM voidnexus_auth_sessions WHERE id = ?7 AND status = 'authenticated' AND expires_at > ?5)`,
+         AND EXISTS (
+           SELECT 1 FROM voidnexus_auth_sessions
+           WHERE id = ?7 AND purpose = 'link' AND status = 'authenticated' AND expires_at > ?5
+             AND device_id = ?6 AND github_user_id = ?3 AND oidc_subject = ?2
+         )`,
     ).bind(checked.provider.issuer, session.oidc_subject, device.github_user_id, device.github_login ?? "", new Date().toISOString(), device.id, session.id).run();
     const saved = await env.DB.prepare(
       "SELECT github_user_id FROM voidnexus_identity_links WHERE issuer = ?1 AND subject = ?2",
     ).bind(checked.provider.issuer, session.oidc_subject).first<{ github_user_id: string }>();
     if (!saved || saved.github_user_id !== device.github_user_id) return json({ error: "identity_owner_conflict" }, 409);
   }
-  await env.DB.prepare("DELETE FROM voidnexus_auth_sessions WHERE id = ?1 AND device_id = ?2").bind(session.id, device.id).run();
+  const consumed = await env.DB.prepare(
+    `DELETE FROM voidnexus_auth_sessions
+     WHERE id = ?1 AND purpose = 'link' AND status = 'authenticated' AND device_id = ?2
+       AND github_user_id = ?3 AND oidc_subject = ?4 AND expires_at > ?5`,
+  ).bind(session.id, device.id, device.github_user_id, session.oidc_subject, new Date().toISOString()).run();
+  if (!consumed.meta.changes) return json({ error: "identity_confirmation_expired" }, 410);
   return json({ ok: true, githubUser: { id: device.github_user_id, login: device.github_login } });
 }
 

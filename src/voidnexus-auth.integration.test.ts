@@ -37,6 +37,7 @@ type BatchStatement = { run: () => Promise<{ success: boolean; meta: { changes: 
 class LocalD1 {
   private readonly sqlite = new DatabaseSync(":memory:");
   private batchTail: Promise<void> = Promise.resolve();
+  beforeRun: ((sql: string) => void) | null = null;
 
   exec(sql: string) { this.sqlite.exec(sql); }
   close() { this.sqlite.close(); }
@@ -47,6 +48,7 @@ class LocalD1 {
     const api = {
       bind: (...args: unknown[]) => { values = args; return api; },
       run: async () => {
+        if (this.beforeRun) this.beforeRun(sql);
         const result = statement.run(...values as any[]);
         return { success: true, meta: { changes: Number(result.changes ?? 0) } };
       },
@@ -349,6 +351,29 @@ describe("VoidNexus integration and compatibility", () => {
     expect(await db.prepare("SELECT COUNT(*) AS count FROM voidnexus_identity_links").first<{ count: number }>()).toEqual({ count: 0 });
   });
 
+  it("rejects the wrong device and fails closed when the confirmed session changes before INSERT", async () => {
+    oidcIdentity = { sub: "toctou-subject", email: "shared@example.test", name: "TOCTOU" };
+    githubUserId = OWNER_1;
+    const started = await startLink(DEVICE_TOKEN_1, "github_pat_owner_one_1234567890");
+    const flow = await finishOidc(started.body.authorizationUrl!, started.body.sessionId!);
+    expect(flow.response.status).toBe(200);
+
+    expect((await confirmLink(started.body.sessionId!, DEVICE_TOKEN_2, true)).status).toBe(410);
+
+    let mutated = false;
+    localDb.beforeRun = (sql) => {
+      if (!mutated && sql.includes("INSERT OR IGNORE INTO voidnexus_identity_links")) {
+        mutated = true;
+        localDb.exec("UPDATE voidnexus_auth_sessions SET github_user_id = '987654321' WHERE id = '" + started.body.sessionId + "'");
+      }
+    };
+    const denied = await confirmLink(started.body.sessionId!, DEVICE_TOKEN_1, true);
+    localDb.beforeRun = null;
+    expect(denied.status).toBe(409);
+    expect(mutated).toBe(true);
+    expect(await db.prepare("SELECT COUNT(*) AS count FROM voidnexus_identity_links WHERE subject = ?1").bind("toctou-subject").first<{ count: number }>()).toEqual({ count: 0 });
+  });
+
   it("links by issuer and subject, not email, and rejects an owner conflict", async () => {
     const now = new Date().toISOString();
     await db.prepare("INSERT INTO voidnexus_identity_links (issuer, subject, github_user_id, github_login, linked_at, linked_by_device_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
@@ -368,6 +393,7 @@ describe("VoidNexus integration and compatibility", () => {
     const firstOwnerFlow = await finishOidc(firstOwner.body.authorizationUrl!, firstOwner.body.sessionId!);
     expect(firstOwnerFlow.response.status).toBe(200);
     expect((await confirmLink(firstOwner.body.sessionId!, DEVICE_TOKEN_1, true)).status).toBe(200);
+    expect((await confirmLink(firstOwner.body.sessionId!, DEVICE_TOKEN_1, true)).status).toBe(410);
 
     githubUserId = OWNER_2;
     oidcIdentity = { sub: "different-subject-same-email", email: "shared@example.test", name: "Same Email" };
