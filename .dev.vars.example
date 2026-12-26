@@ -4,6 +4,14 @@ PAIRING_SECRET=replace-with-43-char-random-base64url-value
 WEBHOOK_ENCRYPTION_KEY=replace-with-a-different-43-char-base64url-value
 GITHUB_OAUTH_CLIENT_ID=replace-with-github-oauth-app-client-id
 
+# VoidNexus is hidden unless every setting is valid and server-side health + OIDC discovery succeed.
+# Register the exact callback URI with VoidNexus; keep the client secret in local ignored .dev.vars only.
+VOIDNEXUS_ISSUER=https://account.boomdee.dpdns.org/api/auth
+VOIDNEXUS_HEALTH_URL=https://account.boomdee.dpdns.org/api/health
+VOIDNEXUS_CLIENT_ID=replace-with-registered-voidnexus-client-id
+VOIDNEXUS_CLIENT_SECRET=replace-with-registered-voidnexus-client-secret
+VOIDNEXUS_REDIRECT_URI=https://canarymcp.boomdee.dpdns.org/v1/auth/voidnexus/callback
+
 # Used only for Remote MCP OAuth; Android PAT verification does not require this Client ID.
 
 # Optional comma-separated browser Origins allowed for POST /mcp. Same-origin and https://chatgpt.com are always allowed.

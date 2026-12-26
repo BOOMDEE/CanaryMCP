@@ -26,6 +26,7 @@ const migrations = [
   "migrations/0008_oauth_abuse_limits.sql",
   "migrations/0009_oauth_codes_github_user.sql",
   "migrations/0010_extended_device_actions.sql",
+  "migrations/0011_voidnexus_auth.sql",
 ];
 
 type ProviderState = { tokenCalls: number; deviceCalls: number; accessToken: string; githubUserId: string; redirectModes: string[] };
@@ -127,7 +128,7 @@ beforeAll(async () => {
   for (const file of migrations) {
     const sql = await readFile(file, "utf8");
     (db as unknown as LocalD1).exec(sql);
-    const expectedTable = file.includes("0001") ? "devices" : file.includes("0002") ? "device_webhooks" : file.includes("0003") || file.includes("0010") ? "device_action_requests" : file.includes("0004") ? "github_auth_sessions" : file.includes("0005") ? "oauth_clients" : file.includes("0006") ? "oauth_sessions" : file.includes("0007") ? "device_mcp_tokens" : file.includes("0009") ? "oauth_codes" : "oauth_rate_limits";
+    const expectedTable = file.includes("0011") ? "voidnexus_auth_sessions" : file.includes("0001") ? "devices" : file.includes("0002") ? "device_webhooks" : file.includes("0003") || file.includes("0010") ? "device_action_requests" : file.includes("0004") ? "github_auth_sessions" : file.includes("0005") ? "oauth_clients" : file.includes("0006") ? "oauth_sessions" : file.includes("0007") ? "device_mcp_tokens" : file.includes("0009") ? "oauth_codes" : "oauth_rate_limits";
     const table = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1").bind(expectedTable).first<{ name: string }>();
     expect(table?.name).toBeTruthy();
   }

@@ -251,12 +251,12 @@ async function verifyGitHubProfile(accessToken: string): Promise<GitHubProfile |
   }
 }
 
-type GitHubPatVerification =
+export type GitHubPatVerification =
   | { kind: "verified"; profile: GitHubProfile }
   | { kind: "invalid" }
   | { kind: "unavailable" };
 
-async function verifyGitHubPat(accessToken: string): Promise<GitHubPatVerification> {
+export async function verifyGitHubPat(accessToken: string): Promise<GitHubPatVerification> {
   try {
     const response = await fetch(GITHUB_USER_URL, {
       method: "GET",
