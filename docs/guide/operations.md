@@ -3,7 +3,7 @@
 ## 仓库结构
 
 - `src/`：Cloudflare Worker REST/MCP 服务、D1 存取、安全校验与 OAuth 流程。
-- `migrations/`：版本化 D1 SQL。主线 `0011_voidnexus_auth.sql` 保留 VoidNexus OIDC 数据；设备授权改动排在 `0012_device_ids_and_pairing_codes.sql` 与 `0013_oauth_device_requests.sql`，不得覆盖或重排已发布迁移。
+- `migrations/`：版本化 D1 SQL。主线 `0011_voidnexus_auth.sql` 保留 VoidNexus OIDC 数据；设备授权改动排在 `0012_device_ids_and_pairing_codes.sql` 与 `0013_oauth_device_requests.sql`，截图资产使用 `0014_screen_capture_assets.sql`，不得覆盖或重排已发布迁移。
 - Android App 源码与签名 APK Release 位于独立仓库 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)。
 - `docs/`：VitePress 中文/英文文档站。
 - `.github/workflows/ci.yml`：Worker 检查、Wrangler dry-run 和文档构建；Android 构建由独立 App 仓库负责。
@@ -28,7 +28,7 @@ npm run dev
 
 ## 部署配置与生产保护
 
-Deploy Worker 需要 Actions variable `CLOUDFLARE_ACCOUNT_ID`，以及 secrets `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 和 `WEBHOOK_ENCRYPTION_KEY`。生产 workflow 会运行检查与构建、按需创建 D1、应用 migrations，再执行部署；此仓库的改动尚未部署。
+Deploy Worker 需要 Actions variable `CLOUDFLARE_ACCOUNT_ID`，以及 secrets `CLOUDFLARE_API_TOKEN`、`CANARYMCP_PAIRING_SECRET` 和 `WEBHOOK_ENCRYPTION_KEY`。生产 workflow 会运行检查与构建、按需创建 D1、应用 migrations，再执行部署。Worker/MCP `0.4.5` 已于 2026-12-27 部署；生产 D1 已应用 `0014_screen_capture_assets.sql`，截图资产绑定到私有 R2。
 
 `CANARYMCP_PAIRING_SECRET` 至少 32 字符，只配置在 Worker，用于新 OAuth 一次性码保护和限流；Android 配对只发送 DeviceID 与设备标签，不接收该值。自托管可设置 Worker Secret `WHITELIST`，其内容为逗号、空格或分号分隔的六位 Base32 DeviceID。未配置时允许自助注册；公开部署应配置白名单，并在边缘层防范分布式配对滥用。
 
@@ -60,4 +60,4 @@ CI 和本地验证不证明真实 Cloudflare 集成、真机权限授予/拒绝/
 
 ## Release 记录
 
-Worker 最新代码 tag 为 `v0.3.0`（2026-12-13）。Android APK 下载与历史 Release 位于 [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases)；此仓库不再提供 APK。
+Worker/MCP 当前运行时与 npm 包版本为 `0.4.5`（2026-12-27 部署）。Android `v0.4.5`（versionCode `6`）是签名候选构建，尚未发布为 GitHub Release。Android APK 下载与历史 Release 位于 [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases)；此仓库不再提供 APK。

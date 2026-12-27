@@ -3,7 +3,7 @@
 ## Repository layout
 
 - `src/`: Cloudflare Worker REST/MCP service, D1 access, security validation, and OAuth flows.
-- `migrations/`: versioned D1 SQL. Preserve upstream `0011_voidnexus_auth.sql`; device authorization migrations follow it as `0012_device_ids_and_pairing_codes.sql` and `0013_oauth_device_requests.sql`. Never replace or reorder a released migration.
+- `migrations/`: versioned D1 SQL. Preserve upstream `0011_voidnexus_auth.sql`; device authorization migrations follow it as `0012_device_ids_and_pairing_codes.sql` and `0013_oauth_device_requests.sql`; screenshot assets use `0014_screen_capture_assets.sql`. Never replace or reorder a released migration.
 - Android source and signed APK releases are maintained separately in [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android).
 - `docs/`: bilingual VitePress site.
 - `.github/workflows/ci.yml`: Worker checks, Wrangler dry run, and docs build. Android builds run in the standalone app repository.
@@ -28,7 +28,7 @@ Dynamic OAuth clients track `last_used_at`; the daily Cron removes clients unuse
 
 ## Deployment inputs and production safeguards
 
-Deploy Worker requires the Actions variable `CLOUDFLARE_ACCOUNT_ID` and secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. The production workflow checks/builds, creates D1 if needed, applies migrations, then deploys. These changes have not been deployed.
+Deploy Worker requires the Actions variable `CLOUDFLARE_ACCOUNT_ID` and secrets `CLOUDFLARE_API_TOKEN`, `CANARYMCP_PAIRING_SECRET`, and `WEBHOOK_ENCRYPTION_KEY`. The production workflow checks/builds, creates D1 if needed, applies migrations, then deploys. Worker/MCP version `0.4.5` was deployed on 2026-12-27; production D1 has applied `0014_screen_capture_assets.sql`, and screenshot assets are bound to private R2.
 
 `CANARYMCP_PAIRING_SECRET` must be at least 32 characters and stays on the Worker. It protects the new OAuth one-time code and rate limiting; Android pairing sends only a DeviceID and device label. For self-hosting, Worker Secret `WHITELIST` accepts comma-, space-, or semicolon-separated six-character Base32 DeviceIDs. Without it, self-registration is open; set an allowlist and edge protection against distributed pairing abuse on a public deployment.
 
@@ -60,4 +60,4 @@ CI and local checks do not prove real Cloudflare integration, real-device permis
 
 ## Release record
 
-The latest Worker code tag is `v0.3.0` (2026-12-13). Android APK downloads and historical releases are at [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases); this repository no longer provides APKs.
+The current Worker/MCP runtime and npm package version is `0.4.5` (deployed 2026-12-27). Android `v0.4.5` (versionCode `6`) is a signed candidate, not a GitHub Release. Android APK downloads and historical releases are at [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases); this repository no longer provides APKs.

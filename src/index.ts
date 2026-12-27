@@ -386,7 +386,7 @@ async function writeDeviceActionResult(request: Request, env: Env, deviceId: str
 }
 
 async function handleMcp(request: Request, env: Env, device: { id: string; label: string }) {
-  const server = new McpServer({ name: "CanaryMCP", version: "0.2.1" });
+  const server = new McpServer({ name: "CanaryMCP", version: "0.4.5" });
   const queue = async (action: string, args: Record<string, unknown>) => {
     const id = crypto.randomUUID();
     const now = new Date();

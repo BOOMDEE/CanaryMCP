@@ -7,7 +7,19 @@
 - Remove Android build jobs from this repository's CI; Android CI now runs in the standalone app repository.
 
 
-重要变化按版本与发布日期记录。`0.2.0` 于 2026-11-14 发布，`0.2.1` 已发布；最新版本 `0.3.0` 于 2026-12-13 发布。
+重要变化按版本与发布日期记录。`0.2.0` 于 2026-11-14 发布，`0.2.1` 已发布；Worker/MCP `0.4.5` 于 2026-12-27 部署。Android `0.4.5`（versionCode `6`）是签名候选构建，尚未发布为 GitHub Release。
+
+## [0.4.5] — 2026-12-27
+
+### Worker/MCP
+
+- 将 npm 包与 MCP 初始化响应的服务版本更新为 `0.4.5`；生产 Worker 已部署。
+- 生产 D1 已应用截图资产迁移 `0014_screen_capture_assets.sql`，截图使用私有 R2 绑定。
+
+### Android 候选构建
+
+- 版本号设为 `0.4.5` / versionCode `6`；加入私有 R2 截图 URI 与受本机审批模式控制的点按/手势操作。
+- APK 已通过 clean signed release build 与签名验收；这是候选工件，未发布到 GitHub Releases。
 
 ## [Unreleased]
 

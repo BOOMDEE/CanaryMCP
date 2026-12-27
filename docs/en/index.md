@@ -28,7 +28,7 @@ No scheduled background context sync, location history, contacts/notifications, 
 
 ## Candidate status
 
-The latest Worker code tag is `v0.3.0` (2026-12-13). Android `v0.2.0`, `v0.2.1`, and `v0.3.0` release history is now at [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases); this repository no longer provides APK downloads.
+The current Worker/MCP runtime and npm package version is `0.4.5` (deployed 2026-12-27). Android `v0.4.5` (versionCode `6`) is still a candidate, not a GitHub Release. Historical Android releases `v0.2.0`, `v0.2.1`, and `v0.3.0` are at [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases); this repository no longer provides APK downloads.
 
 ## Official references
 
