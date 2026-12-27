@@ -20,4 +20,4 @@
 
 ## 支持版本
 
-当前 Worker/MCP runtime 与 npm 包版本为 `0.4.5`（2026-12-27 部署）。Android `0.4.5`（versionCode `6`）是签名候选构建，尚未发布为 GitHub Release。正式支持版本范围、私密安全报告渠道和响应流程尚未确定；请勿在公开页面提交敏感漏洞细节。
+当前 Worker/MCP runtime 与 npm 包版本为 `0.4.5`（2026-12-27 部署）。Android `0.4.5`（versionCode `6`）已作为[签名 GitHub Release](https://github.com/BOOMDEE/CanaryMCP-Android/releases/tag/v0.4.5)发布。正式支持版本范围、私密安全报告渠道和响应流程尚未确定；请勿在公开页面提交敏感漏洞细节。

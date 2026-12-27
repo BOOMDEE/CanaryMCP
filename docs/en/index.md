@@ -24,11 +24,11 @@ No scheduled background context sync, location history, contacts/notifications, 
 - [Webhook messages](/en/guide/webhooks): destination, signature, limits, payload.
 - [API reference](/en/guide/api-reference): routes, token scopes, examples.
 - [Privacy & security](/en/guide/privacy-security): data flow and threat boundaries.
-- [Operations & release](/en/guide/operations): deployment, docs site, tests, candidate status.
+- [Operations & release](/en/guide/operations): deployment, docs site, tests, and follow-up checks.
 
-## Candidate status
+## Release status
 
-The current Worker/MCP runtime and npm package version is `0.4.5` (deployed 2026-12-27). Android `v0.4.5` (versionCode `6`) is still a candidate, not a GitHub Release. Historical Android releases `v0.2.0`, `v0.2.1`, and `v0.3.0` are at [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases); this repository no longer provides APK downloads.
+The current Worker/MCP runtime and npm package version is `0.4.5` (deployed 2026-12-27). Android `v0.4.5` (versionCode `6`) is published as a [signed GitHub Release](https://github.com/BOOMDEE/CanaryMCP-Android/releases/tag/v0.4.5). Historical Android releases `v0.2.0`, `v0.2.1`, and `v0.3.0` are at [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases); this repository no longer provides APK downloads.
 
 ## Official references
 

@@ -59,7 +59,7 @@ CanaryMCP 不做后台上下文定时同步、位置轨迹、通讯录/通知读
 
 ## 项目状态
 
-Worker/MCP 当前版本为 `0.4.5`（2026-12-27 部署）。Android `v0.4.5`（versionCode `6`）仍是候选构建，尚未发布为 GitHub Release；`v0.2.0`、`v0.2.1` 与 `v0.3.0` 历史 Release 已迁至 [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases)，本仓库不再提供 APK 下载。
+Worker/MCP 当前版本为 `0.4.5`（2026-12-27 部署）。Android `v0.4.5`（versionCode `6`）已作为[签名 GitHub Release](https://github.com/BOOMDEE/CanaryMCP-Android/releases/tag/v0.4.5)发布；`v0.2.0`、`v0.2.1` 与 `v0.3.0` 历史 Release 已迁至 [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases)，本仓库不再提供 APK 下载。
 
 ## 官方资料
 

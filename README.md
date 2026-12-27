@@ -6,7 +6,7 @@
 
 CanaryMCP 将 Android 手机与 Cloudflare Worker/D1、Remote MCP 连接：设备上下文由用户逐类授权并手动同步；另可独立授权远程屏幕、短信、选定文件、相机预览及受限 JavaScript 动作。手机默认逐项审批；用户也可在手机本机选择“自动允许（包括高风险操作）”，跳过 App 内逐次确认。MCP/Worker 不能更改此模式或绕过独立开关、Android 权限、系统文件选择器和相机界面。MCP 令牌也可让 AI 向设备所有者配置的单一 Webhook 发送短文本（仅在用户明确要求时）。
 
-> **仓库拆分：** Android 源码和 APK Release 已迁至 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)；本仓库仅维护 Worker/D1/Remote MCP，不再包含 Android 源码或提供 Android APK 下载。原 v0.2.0、v0.2.1、v0.3.0 Release 记录已迁移；本仓库的旧 Release 已转为草稿。Worker/MCP 当前运行时与 npm 包版本为 `0.4.5`；Android `v0.4.5`（versionCode `6`）仍是候选构建，尚未发布。
+> **仓库拆分：** Android 源码和 APK Release 已迁至 [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android)；本仓库仅维护 Worker/D1/Remote MCP，不再包含 Android 源码或提供 Android APK 下载。原 v0.2.0、v0.2.1、v0.3.0 Release 记录已迁移；本仓库的旧 Release 已转为草稿。Worker/MCP 当前运行时与 npm 包版本为 `0.4.5`；Android `v0.4.5`（versionCode `6`）已作为 [GitHub Release](https://github.com/BOOMDEE/CanaryMCP-Android/releases/tag/v0.4.5) 发布。
 
 ### 能力与边界
 
@@ -110,7 +110,7 @@ Worker 单元测试、静态文档构建和 Wrangler dry-run 不等同于生产 
 
 CanaryMCP connects Android to a Cloudflare Worker/D1 backend and Remote MCP. Device context is opted into by category and synced manually. The owner can separately authorize remote screen, SMS, selected-file, camera-preview, and bounded JavaScript actions. The phone defaults to per-action approval; the owner can also select **Auto-allow (including high-risk actions)** locally to skip in-app confirmations. The Worker/MCP cannot change that mode or bypass separate app toggles, Android permissions, system file pickers, or the camera UI. The MCP token can also send short text to one app-configured webhook only when the user explicitly asks.
 
-> **Repository split:** Android source and APK releases have moved to [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android). This repository now contains only the Worker/D1/Remote MCP; it no longer contains Android source or provides APK downloads. The v0.2.0, v0.2.1, and v0.3.0 release records were migrated, and the old releases here are drafts. The current Worker/MCP runtime and npm package version is `0.4.5`; Android `v0.4.5` (versionCode `6`) remains a candidate and is not published.
+> **Repository split:** Android source and APK releases have moved to [CanaryMCP-Android](https://github.com/BOOMDEE/CanaryMCP-Android). This repository now contains only the Worker/D1/Remote MCP; it no longer contains Android source or provides APK downloads. The v0.2.0, v0.2.1, and v0.3.0 release records were migrated, and the old releases here are drafts. The current Worker/MCP runtime and npm package version is `0.4.5`; Android `v0.4.5` (versionCode `6`) is published as a [GitHub Release](https://github.com/BOOMDEE/CanaryMCP-Android/releases/tag/v0.4.5).
 
 ### Capabilities and boundaries
 

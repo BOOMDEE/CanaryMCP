@@ -19,4 +19,4 @@
 - 已检查第三方依赖、开源许可、依赖漏洞与签名流程；Release APK 已由维护者签名（如需发布 APK）。
 - 已确认公开仓库、版本/tag、完整 Release notes 和精确附件列表，并在公开发布前得到明确审阅确认。
 
-Worker/MCP `0.4.5` 已于 2026-12-27 部署；生产 D1 迁移 `0014_screen_capture_assets.sql` 已应用，截图资产使用私有 R2 绑定。Android `0.4.5`（versionCode `6`）为签名候选构建，尚未发布为 GitHub Release。真机端到端授权/撤权测试、私密报告渠道、正式隐私政策和其余清单项仍须分别完成；签名和 CI 不能替代这些检查。Debug APK 不可作为正式附件。
+Worker/MCP `0.4.5` 已于 2026-12-27 部署；生产 D1 迁移 `0014_screen_capture_assets.sql` 已应用，截图资产使用私有 R2 绑定。Android `0.4.5`（versionCode `6`）已于 2026-12-27 发布为 [GitHub Release](https://github.com/BOOMDEE/CanaryMCP-Android/releases/tag/v0.4.5)。真机端到端授权/撤权测试、私密报告渠道、正式隐私政策和其余清单项仍未完成；签名和 CI 不能替代这些检查。Debug APK 不可作为正式附件。

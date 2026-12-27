@@ -56,8 +56,8 @@ Android Debug 构建需要 JDK 17+ 和 Android SDK 35；源代码、签名配置
 
 新配对路径为 `/v1/pair`，只发送 DeviceID/标签；新手机授权通过 OAuth inbox 显示来源和六位数字码并要求用户批准/拒绝。VoidID/VoidNexus 登录链接（若部署启用）与此路径分离、可选，不能作为设备配对或 OAuth 批准的前置条件。旧 GitHub PAT/Device Flow 登录与签发路由 fail closed 并返回 410；仅单独的 `/v1/auth/github/reauth` 仍用于可选身份链接，且新流程不会调用它。
 
-CI 和本地验证不证明真实 Cloudflare 集成、真机权限授予/拒绝/撤销、MCP 客户端互操作或 Webhook 接收端签名验证。发布前仍应完成真机测试、隐私与数据处理说明、无障碍服务分发政策审查、配对接口边缘层限流与最终 Release 工件检查。
+CI 和本地验证不证明真实 Cloudflare 集成、真机权限授予/拒绝/撤销、MCP 客户端互操作或 Webhook 接收端签名验证。上述真机测试、隐私与数据处理说明、无障碍服务分发政策审查、配对接口边缘层限流与最终工件检查仍有后续工作，不能由 v0.4.5 的签名或 CI 结果替代。
 
 ## Release 记录
 
-Worker/MCP 当前运行时与 npm 包版本为 `0.4.5`（2026-12-27 部署）。Android `v0.4.5`（versionCode `6`）是签名候选构建，尚未发布为 GitHub Release。Android APK 下载与历史 Release 位于 [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases)；此仓库不再提供 APK。
+Worker/MCP 当前运行时与 npm 包版本为 `0.4.5`（2026-12-27 部署）。Android `v0.4.5`（versionCode `6`）已作为[签名 GitHub Release](https://github.com/BOOMDEE/CanaryMCP-Android/releases/tag/v0.4.5)发布。Android APK 下载与历史 Release 位于 [CanaryMCP-Android Releases](https://github.com/BOOMDEE/CanaryMCP-Android/releases)；此仓库不再提供 APK。
