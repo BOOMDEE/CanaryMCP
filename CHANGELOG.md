@@ -2,6 +2,21 @@
 
 重要变化按版本与发布日期记录。`0.2.0` 于 2026-11-14 发布，`0.2.1` 已发布；最新版本 `0.3.0` 于 2026-12-13 发布。
 
+## [Unreleased]
+
+### 新增 / Added
+
+- 增加独立 VoidNexus OIDC 登录路径，保留授权页上可见的 GitHub Device Flow；OIDC 身份以 issuer/subject 保存，不按邮箱合并、不创建临时/访客账户，并继续要求已配对手机批准。
+- 增加 state/nonce 哈希、PKCE、RS256/JWKS、issuer/audience/azp/时间校验、端点同源限制、provider 响应体大小限制、身份唯一绑定，以及回调失败后重试/切回 GitHub 的处理；新增 D1 migration `0011_voidnexus_oidc.sql`。
+- GitHub Actions 部署工作流支持成组可选的 VoidNexus OIDC repository variables，并校验精确 callback；未配置时会保持 OIDC 不可用，GitHub 入口不受影响。
+
+### 验收状态 / Acceptance status
+
+- 生产 Worker/D1 未部署 OIDC migration 或 OIDC 配置。`account.boomdee.dpdns.org` 当前通过公开 DNS 返回 NXDOMAIN；VoidNexus Client ID 和逐客户端精确 callback 登记也未核实，因此真实 discovery/登录尚不能完成。
+- 生产 `/mcp` 的 OAuth 隔离实测与 ChatGPT 现有连接验证来自先前生产状态；本次 OIDC 分支尚未合并或部署，不能据此声称本分支已在 ChatGPT 实际连通。Dock Files 与 Duolingo MCP 当前仍显示默认 Logo，现有连接保留。
+- 本分支本地验收：Worker 8 个测试文件、65 项测试通过；TypeScript 类型检查、VitePress 中英文文档构建、Wrangler dry-run、Android Debug 构建通过；`npm audit --audit-level=moderate` 未发现漏洞。GitHub Actions YAML、9 个内嵌 shell 块及 OIDC jq 变量变换均已核验。
+- 生产只读核验：D1 ledger 当前到 `0009_oauth_codes_github_user.sql`，`0010` 和 `0011` 尚未应用；动作队列 1 条已过期、0 条有效 pending。当前生产 `/mcp` 上无令牌和伪造令牌的受保护 `tools/call` 均返回 401。上述生产结果不是本分支部署验收。
+
 ## [0.3.0] — 2026-12-13
 
 ### 新增 / Added

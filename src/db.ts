@@ -15,6 +15,7 @@ export async function authenticate(request: Request, env: Env, scope: "read" | "
        JOIN devices AS d ON d.id = t.device_id
        WHERE t.token_hash = ?1 AND t.expires_at > ?2
          AND t.github_user_id = d.github_user_id AND d.github_user_id IS NOT NULL
+         AND ((t.oidc_issuer IS NULL AND t.oidc_subject IS NULL) OR (t.oidc_issuer = d.oidc_issuer AND t.oidc_subject = d.oidc_subject AND d.oidc_issuer IS NOT NULL AND d.oidc_subject IS NOT NULL))
          AND t.oauth_issued = 1 AND t.resource = ?3`,
     ).bind(tokenHash, new Date().toISOString(), resource).first<DeviceRecord>();
   }

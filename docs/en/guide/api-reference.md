@@ -27,6 +27,12 @@ The Android app verifies GitHub by submitting a pasted PAT; new-device pairing a
 
 Use `Authorization: Bearer <token>`. Never put tokens in URLs, query strings, or logs.
 
+## VoidNexus OIDC
+
+The Remote MCP authorization page always shows GitHub Device Flow and VoidNexus OIDC as separate identity paths; it never silently switches identities. VoidNexus is usable only when `VOIDNEXUS_OIDC_ISSUER`, `VOIDNEXUS_OIDC_CLIENT_ID`, and the administrator's exact `VOIDNEXUS_OIDC_REDIRECT_URI` are configured; otherwise the page visibly reports that it is unavailable. After a failed OIDC callback, the user can retry VoidNexus or switch to GitHub before an identity is bound. CanaryMCP has no temporary/guest account. The Worker discovers `/.well-known/openid-configuration` from the exact issuer, requires S256 PKCE, and validates state, nonce, issuer, JWKS signature, audience/azp, and time claims.
+
+The OIDC identity key is the separate `(oidc_issuer, oidc_subject)` pair. It is never merged by email and is never placed in `github_user_id`. Binding requires both the paired phone write-token/session approval and a VoidNexus callback, in addition to the already-bound GitHub identity; cross-device or cross-subject attempts are rejected. The browser entry is `/oauth/oidc/start?session_id=...`. The proposed exact callback for this deployment is `https://canarymcp.boomdee.dpdns.org/oauth/oidc/callback`; the administrator's registration must exactly match `VOIDNEXUS_OIDC_REDIRECT_URI`. The VoidNexus hostname's DNS, client ID, and per-client callback registration have not yet been verified. Tests use a mock provider and do not establish a live login.
+
 The MCP token can enqueue bounded phone actions, but execution always depends on Android's local toggles and approval mode. **Always approve** is the default and prompts for each action; local **Auto-allow (including high-risk actions)** skips in-app prompts but cannot bypass app toggles, system permissions, Android file pickers, or the system camera UI. Worker/MCP cannot read or change the local approval mode.
 
 Each device can have at most one pending action; requests expire after two minutes. D1 temporarily stores JSON arguments/results: unhandled arguments are cleared on the next phone poll, a later request, or the five-minute Cron cleanup. MCP atomically consumes a terminal result once, deleting its row. Unconsumed result bodies are cleared about 10–15 minutes after completion; terminal/expired rows are removed after 24 hours. SMS bodies and screen text pass through this Worker queue.

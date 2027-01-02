@@ -33,6 +33,12 @@ Authorization: Bearer <deviceToken-or-mcpToken>
 
 不要把 token 放到 URL、query string、日志或示例配置中。
 
+## VoidNexus OIDC
+
+Remote MCP 授权页始终并列显示 GitHub Device Flow 与 VoidNexus OIDC；二者是独立身份路径，不会静默切换。VoidNexus 只有在 `VOIDNEXUS_OIDC_ISSUER`、`VOIDNEXUS_OIDC_CLIENT_ID` 和管理员精确登记的 `VOIDNEXUS_OIDC_REDIRECT_URI` 全部配置后才可用；未配置时页面明确显示不可用。OIDC 回调失败可重试 VoidNexus，或在身份绑定完成前切换到 GitHub；CanaryMCP 当前没有临时/访客账户。Worker 从精确 issuer 的 `/.well-known/openid-configuration` 发现端点，使用 S256 PKCE，并验证 state、nonce、issuer、JWKS 签名、audience/azp 及时间声明。
+
+OIDC 身份只以独立的 `(oidc_issuer, oidc_subject)` 作为键，绝不按邮箱合并，也不会写入 `github_user_id`。只有在已绑定 GitHub 的设备同时完成手机写令牌/会话批准与 VoidNexus 回调证明后才允许绑定；跨设备或跨主体会拒绝。浏览器入口为 `/oauth/oidc/start?session_id=...`。本部署建议的精确回调为 `https://canarymcp.boomdee.dpdns.org/oauth/oidc/callback`，管理员登记值必须与 Worker 的 `VOIDNEXUS_OIDC_REDIRECT_URI` 完全一致。当前 VoidNexus 域名 DNS、客户端 ID 和逐客户端回调登记尚未核实；集成测试使用 mock provider，不代表线上已联调。
+
 MCP 令牌可排队有限手机动作，但执行始终受 Android 本机独立开关与审批模式约束。默认“始终审批”会逐次确认；本机“自动允许（包括高风险操作）”会跳过 App 内确认，仍不能绕过本机授权开关、系统权限、文件选择器或相机界面。Worker/MCP 无法读取或修改审批模式。
 
 每设备最多一个待处理动作；两分钟后过期。参数和结果以 JSON 临时存储在 D1：未处理参数会在手机下一次轮询、后续请求或五分钟 Cron 清理时删除；MCP 一次性读取终态结果后立即删除该行。未消费的结果正文在完成约 10–15 分钟后清除，终态/过期行在 24 小时后清理。短信正文和屏幕文字会经过此 Worker 队列。

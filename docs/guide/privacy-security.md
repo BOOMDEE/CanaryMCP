@@ -6,6 +6,8 @@
 
 新设备配对需要共享配对密钥和粘贴的 GitHub PAT；Worker 调用 GitHub `/user` 验证后，将数值账号 ID 绑定到该设备，不设全局用户白名单。PAT 不写入 D1，也不会返回给 App/MCP。Android 签发设备 MCP token 时需要为同一账号再次提交 PAT；Remote MCP OAuth 使用独立的 GitHub Device Flow，但 OAuth 账号也必须匹配手机批准设备的 GitHub 数值 ID。上下文由用户在 Android 内逐类开启并手动同步 → Worker 用设备写令牌授权上传 → D1 每设备每类仅保存最新一份、最多七天 → REST/MCP 输出前按当前 schema 再验证。独立 MCP token 可读取该设备上下文并排队有限手机动作；执行受 App 独立开关、系统权限和手机本机审批模式控制。默认逐次审批；自动允许只能在手机本机开启，且不能绕过 Android 权限、文件选择器或相机界面。关闭类别会发起删除；撤销设备会删除关联记录。离线删除无法保证立即完成。
 
+Remote MCP 登录还提供单独的 VoidNexus OIDC 路径。它与 GitHub 数值用户 ID 分开保存，按 `(issuer, subject)` 精确匹配，不以邮箱合并，也不创建临时/访客身份。只有 ID token 验证成功后，设备和签发的 MCP token 才会记录 OIDC issuer/subject；短期 OAuth 会话保存配置 issuer、state 与 nonce 的哈希，以及 AES-GCM 加密的 PKCE verifier。ID token 不写入 D1。成功绑定仍要求已配对 GitHub 设备的手机批准。
+
 配对时，App 输入的共享 `PAIRING_SECRET` 与 PAT 会发送到配置的 Worker 根 URL；PAT 验证即使在 Debug 版本也强制 HTTPS。普通本地调试 API 可使用 Android 模拟器本机 HTTP 地址；生产 Worker 地址始终使用 HTTPS。只与自己控制或充分信任的 Worker 配对。
 
 ## 远程手机动作
@@ -39,6 +41,7 @@ Worker 的 D1 动作表暂存 JSON 请求参数和结果（可能含短信正文
 ## 存储、访问与删除
 
 - 每台设备有随机 ID、设备标签和 GitHub 数值身份。设备写令牌与 MCP 令牌分离；D1 只存 SHA-256 哈希，Android Keystore 加密保存明文。MCP token 有效 30 天，每台设备只保留一个有效 token；重新登录会原子轮换旧 token。旧版未绑定设备在 GitHub 认领并轮换设备写令牌前，所有云端访问均拒绝，仅可用旧令牌撤销自身。
+- VoidNexus 的 issuer/subject 仅在 ID token 验证与显式绑定成功后写入设备和 MCP token；作为一对身份键，与 GitHub ID 分栏保存。短期 OIDC 授权会话保存配置 issuer、state/nonce 哈希和加密 PKCE verifier；ID token 不持久化。GitHub-only OAuth token 的 OIDC 字段保持为空。
 - D1 `context_latest` 主键为 `(device_id, category)`，新值覆盖旧值；API/MCP 七天后不返回，Cron 每日清理过期快照。
 - Webhook URL/签名密钥使用 `WEBHOOK_ENCRYPTION_KEY` 做 AES-GCM 加密，关联认证数据包含配置版本和 device ID；密文不由 REST/MCP 返回。
 - Webhook audit 仅记录随机 ID、时间、状态码与成功位，不记录正文、URL、secret 或 response body；30 天后每日清理。

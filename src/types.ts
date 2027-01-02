@@ -15,6 +15,9 @@ export interface Env {
   PAIRING_SECRET: string;
   WEBHOOK_ENCRYPTION_KEY?: string;
   GITHUB_OAUTH_CLIENT_ID?: string;
+  VOIDNEXUS_OIDC_ISSUER?: string;
+  VOIDNEXUS_OIDC_CLIENT_ID?: string;
+  VOIDNEXUS_OIDC_REDIRECT_URI?: string;
   MCP_ALLOWED_ORIGINS?: string;
 }
 
@@ -25,6 +28,8 @@ export interface DeviceRecord {
   last_seen_at: string;
   github_user_id?: string | null;
   github_login?: string | null;
+  oidc_issuer?: string | null;
+  oidc_subject?: string | null;
 }
 
 export interface ContextRecord {

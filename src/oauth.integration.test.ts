@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "./index.js";
 import { sha256Base64Url } from "./security.js";
 import type { Env } from "./types.js";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
 const BASE = "https://canarymcp.test";
 const RESOURCE = `${BASE}/mcp`;
@@ -26,9 +27,10 @@ const migrations = [
   "migrations/0008_oauth_abuse_limits.sql",
   "migrations/0009_oauth_codes_github_user.sql",
   "migrations/0010_extended_device_actions.sql",
+  "migrations/0011_voidnexus_oidc.sql",
 ];
 
-type ProviderState = { tokenCalls: number; deviceCalls: number; accessToken: string; githubUserId: string; redirectModes: string[] };
+type ProviderState = { tokenCalls: number; deviceCalls: number; accessToken: string; githubUserId: string; redirectModes: string[]; githubDeviceUnavailable?: boolean; oidc?: { privateKey: CryptoKey; jwk: JsonWebKey; issuer: string; subject: string; nonce?: string; mode?: "good" | "old_iat" | "bad_azp" | "bad_multi_azp" | "bad_nonce" | "bad_audience" | "missing_iat" | "future_iat" | "missing_exp" | "expired_exp" | "future_nbf" | "unknown_kid" | "bad_signature" | "bad_alg" | "token_redirect" | "jwks_redirect" | "oversized_token" | "oversized_jwks"; discovery?: Record<string, unknown>; tokenGate?: () => Promise<void>; tokenCalls: number; redirectModes: string[] } };
 let db: D1Database;
 let env: Env;
 let provider: ProviderState;
@@ -88,14 +90,22 @@ async function makeAuthorization() {
     state: "state-123",
     resource: RESOURCE,
   }).toString();
+  await db.prepare("DELETE FROM oauth_rate_limits WHERE action = 'authorize'").run();
   const authorized = await worker.fetch(new Request(url), env);
   expect(authorized.status).toBe(200);
   const html = await authorized.text();
+  expect(html).toContain("Start GitHub authorization");
   expect(html).toContain(`href="https://github.com/login/device" target="_blank"`);
+  expect(html).toContain("Authorize with VoidNexus (OIDC)");
   expect(html).toContain("const statusEl=document.getElementById('status')");
   const sessionId = html.match(/const s=([^,;]+),poll/u)?.[1];
   expect(sessionId).toBeTruthy();
   return { clientId: registered.client_id as string, verifier, challenge, sessionId: JSON.parse(sessionId!) as string };
+}
+
+async function startGitHub(sessionId: string) {
+  const response = await request("/oauth/github/start", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }) });
+  return { response, payload: await body(response) };
 }
 
 async function allowNextPoll(sessionId: string) {
@@ -104,12 +114,40 @@ async function allowNextPoll(sessionId: string) {
 
 beforeAll(async () => {
   originalFetch = globalThis.fetch;
-  provider = { tokenCalls: 0, deviceCalls: 0, accessToken: "github-access-token", githubUserId: GITHUB_ID, redirectModes: [] };
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+  provider = { tokenCalls: 0, deviceCalls: 0, accessToken: "github-access-token", githubUserId: GITHUB_ID, redirectModes: [], oidc: { privateKey, jwk: await exportJWK(publicKey), issuer: "https://oidc.test", subject: "voidnexus-user", tokenCalls: 0, redirectModes: [] } };
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (provider.oidc && url.startsWith(`${provider.oidc.issuer}/`)) provider.oidc.redirectModes.push(String(init?.redirect));
+    if (provider.oidc && url === `${provider.oidc.issuer}/.well-known/openid-configuration`) return new Response(JSON.stringify({ issuer: provider.oidc.issuer, authorization_endpoint: `${provider.oidc.issuer}/authorize`, token_endpoint: `${provider.oidc.issuer}/token`, jwks_uri: `${provider.oidc.issuer}/jwks`, ...provider.oidc.discovery }), { status: 200 });
+    if (provider.oidc && url === `${provider.oidc.issuer}/token`) {
+      provider.oidc.tokenCalls++;
+      if (provider.oidc.mode === "token_redirect") return new Response("redirect", { status: 302, headers: { location: "https://attacker.example/token" } });
+      if (provider.oidc.tokenGate) await provider.oidc.tokenGate();
+      const now = Math.floor(Date.now() / 1000); const iat = provider.oidc.mode === "old_iat" ? now - 601 : provider.oidc.mode === "future_iat" ? now + 60 : now;
+      const params = new URLSearchParams(String(init?.body ?? "")); provider.oidc.nonce = params.get("nonce") ?? provider.oidc.nonce;
+      const claims: Record<string, unknown> = { sub: provider.oidc.subject, nonce: provider.oidc.mode === "bad_nonce" ? "wrong-nonce" : provider.oidc.nonce };
+      if (provider.oidc.mode === "bad_azp") claims.azp = "another-client";
+      const audience = env.VOIDNEXUS_OIDC_CLIENT_ID ?? "voidnexus-client";
+      const tokenAudience = provider.oidc.mode === "bad_multi_azp" ? [audience, "another-client"] : provider.oidc.mode === "bad_audience" ? "another-client" : audience;
+      let jwt = new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: provider.oidc.mode === "unknown_kid" ? "unknown-rsa" : "mock-rsa" }).setIssuer(provider.oidc.issuer).setAudience(tokenAudience);
+      if (provider.oidc.mode !== "missing_iat") jwt = jwt.setIssuedAt(iat);
+      if (provider.oidc.mode !== "missing_exp") jwt = jwt.setExpirationTime(provider.oidc.mode === "expired_exp" ? now - 60 : now + 300);
+      if (provider.oidc.mode === "future_nbf") jwt = jwt.setNotBefore(now + 60);
+      let idToken = await jwt.sign(provider.oidc.privateKey);
+      if (provider.oidc.mode === "bad_alg") { const [, payload, signature] = idToken.split("."); const header = btoa(JSON.stringify({ alg: "RS512", kid: "mock-rsa" })).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, ""); idToken = `${header}.${payload}.${signature}`; }
+      if (provider.oidc.mode === "bad_signature") { const [header, payload, signature] = idToken.split("."); idToken = `${header}.${payload}.${signature!.startsWith("A") ? "B" : "A"}${signature!.slice(1)}`; }
+      const tokenBody = JSON.stringify({ id_token: idToken, token_type: "Bearer", ...(provider.oidc.mode === "oversized_token" ? { padding: "x".repeat(70_000) } : {}) });
+      return new Response(tokenBody, { status: 200 });
+    }
+    if (provider.oidc && url === `${provider.oidc.issuer}/jwks`) {
+      if (provider.oidc.mode === "jwks_redirect") return new Response("redirect", { status: 302, headers: { location: "https://attacker.example/jwks" } });
+      return new Response(JSON.stringify({ keys: [{ ...provider.oidc.jwk, kid: "mock-rsa", alg: "RS256", use: "sig", key_ops: ["verify"], ...(provider.oidc.mode === "oversized_jwks" ? { padding: "x".repeat(140_000) } : {}) }] }), { status: 200 });
+    }
     if (["https://github.com/login/device/code", "https://github.com/login/oauth/access_token", "https://api.github.com/user"].includes(url)) provider.redirectModes.push(String(init?.redirect));
     if (url === "https://github.com/login/device/code") {
       provider.deviceCalls++;
+      if (provider.githubDeviceUnavailable) return new Response(JSON.stringify({ error: "temporarily_unavailable" }), { status: 503 });
       return new Response(JSON.stringify({ device_code: "device-code-local", user_code: "ABCD-EFGH", expires_in: 900, interval: 5 }), { status: 200 });
     }
     if (url === "https://github.com/login/oauth/access_token") {
@@ -131,7 +169,7 @@ beforeAll(async () => {
     const table = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1").bind(expectedTable).first<{ name: string }>();
     expect(table?.name).toBeTruthy();
   }
-  env = { DB: db, PAIRING_SECRET: "x".repeat(32), GITHUB_OAUTH_CLIENT_ID: "local-github-client" };
+  env = { DB: db, PAIRING_SECRET: "x".repeat(32), GITHUB_OAUTH_CLIENT_ID: "local-github-client", VOIDNEXUS_OIDC_ISSUER: provider.oidc!.issuer, VOIDNEXUS_OIDC_CLIENT_ID: "voidnexus-client", VOIDNEXUS_OIDC_REDIRECT_URI: `${BASE}/oauth/oidc/callback` };
   const writeHash = await sha256Base64Url(WRITE_TOKEN);
   const legacyHash = await sha256Base64Url(LEGACY_TOKEN);
   const now = new Date().toISOString();
@@ -148,6 +186,9 @@ afterAll(async () => {
 describe("OAuth against isolated Miniflare D1", () => {
   it("runs registration → GitHub device authorization → phone approval → concurrent poll → PKCE token → MCP", async () => {
     const flow = await makeAuthorization();
+    const github = await startGitHub(flow.sessionId);
+    expect(github.response.status).toBe(200);
+    expect(github.payload.userCode).toBe("ABCD-EFGH");
     await allowNextPoll(flow.sessionId);
     const waiting = await body(await request("/oauth/poll", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }),
@@ -214,6 +255,7 @@ describe("OAuth against isolated Miniflare D1", () => {
     provider.githubUserId = OTHER_GITHUB_ID;
     try {
       const flow = await makeAuthorization();
+      expect((await startGitHub(flow.sessionId)).response.status).toBe(200);
       const approved = await request("/oauth/device-approve", {
         method: "POST",
         headers: { authorization: `Bearer ${OTHER_WRITE_TOKEN}`, "content-type": "application/json" },
@@ -240,6 +282,7 @@ describe("OAuth against isolated Miniflare D1", () => {
     provider.githubUserId = GITHUB_ID;
     try {
       const flow = await makeAuthorization();
+      expect((await startGitHub(flow.sessionId)).response.status).toBe(200);
       const approved = await request("/oauth/device-approve", {
         method: "POST",
         headers: { authorization: `Bearer ${OTHER_WRITE_TOKEN}`, "content-type": "application/json" },
@@ -265,6 +308,7 @@ describe("OAuth against isolated Miniflare D1", () => {
     expect(legacy.status).toBe(401);
     expect(legacy.headers.get("www-authenticate")).toContain("oauth-protected-resource");
     const flow = await makeAuthorization();
+    expect((await startGitHub(flow.sessionId)).response.status).toBe(200);
     await request("/oauth/device-approve", { method: "POST", headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
     await allowNextPoll(flow.sessionId);
     const polled = await body(await request("/oauth/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) }));
@@ -379,5 +423,179 @@ describe("OAuth against isolated Miniflare D1", () => {
     const expired = await request("/oauth/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
     expect(expired.status).toBe(410);
     expect(await body(expired)).toEqual({ error: "session_expired" });
+  });
+
+  it("completes an OIDC-selected callback with a real RS256 mock provider and consumes state once", async () => {
+    const githubTokenCallsBefore = provider.tokenCalls;
+    const githubDeviceCallsBefore = provider.deviceCalls;
+    const oidcRedirectStartIndex = provider.oidc!.redirectModes.length;
+    const flow = await makeAuthorization();
+    const started = await request(`/oauth/oidc/start?session_id=${encodeURIComponent(flow.sessionId)}`);
+    expect(started.status).toBe(302);
+    const location = new URL(started.headers.get("location")!);
+    provider.oidc!.nonce = location.searchParams.get("nonce")!;
+    const callbackUrl = `${BASE}/oauth/oidc/callback?${new URLSearchParams({ state: location.searchParams.get("state")!, code: "mock-code" })}`;
+    const premature = await worker.fetch(new Request(callbackUrl), env);
+    expect(premature.status).toBe(409);
+    expect(await db.prepare("SELECT oidc_callback_consumed_at FROM oauth_sessions WHERE id = ?1").bind(flow.sessionId).first()).toEqual({ oidc_callback_consumed_at: null });
+    expect((await request("/oauth/device-approve", { method: "POST", headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) })).status).toBe(200);
+    await allowNextPoll(flow.sessionId);
+    const waiting = await request("/oauth/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
+    expect(waiting.status).toBe(202);
+    expect(await body(waiting)).toMatchObject({ status: "pending", reason: "voidnexus_required" });
+    expect(await db.prepare("SELECT id FROM oauth_sessions WHERE id = ?1").bind(flow.sessionId).first()).toEqual({ id: flow.sessionId });
+    await allowNextPoll(flow.sessionId);
+    let signalTokenRequest!: () => void; let releaseTokenRequest!: () => void;
+    const tokenRequestStarted = new Promise<void>((resolve) => { signalTokenRequest = resolve; });
+    const tokenRequestGate = new Promise<void>((resolve) => { releaseTokenRequest = resolve; });
+    provider.oidc!.tokenGate = async () => { signalTokenRequest(); await tokenRequestGate; };
+    const callbackPromise = worker.fetch(new Request(callbackUrl), env);
+    await tokenRequestStarted;
+    const replay = await worker.fetch(new Request(callbackUrl), env);
+    expect(replay.status).toBe(410);
+    await allowNextPoll(flow.sessionId);
+    const duringCallback = await request("/oauth/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
+    expect(duringCallback.status).toBe(202);
+    expect(await body(duringCallback)).toMatchObject({ status: "pending", reason: "voidnexus_retry" });
+    expect(await db.prepare("SELECT id FROM oauth_sessions WHERE id = ?1").bind(flow.sessionId).first()).toEqual({ id: flow.sessionId });
+    releaseTokenRequest();
+    const callback = await callbackPromise;
+    provider.oidc!.tokenGate = undefined;
+    expect(callback.status).toBe(200);
+    await allowNextPoll(flow.sessionId);
+    const polled = await body(await request("/oauth/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) }));
+    expect(polled.redirect).toMatch(/^https:\/\/client\.example\/callback\?/u);
+    expect(provider.tokenCalls).toBe(githubTokenCallsBefore);
+    expect(provider.deviceCalls).toBe(githubDeviceCallsBefore);
+    expect(provider.oidc!.tokenCalls).toBeGreaterThan(0);
+    expect(provider.oidc!.redirectModes.slice(oidcRedirectStartIndex).every((mode) => mode === "manual")).toBe(true);
+    const boundDevice = await db.prepare("SELECT github_user_id, oidc_issuer, oidc_subject FROM devices WHERE id = 'device-1'").first();
+    expect(boundDevice).toEqual({ github_user_id: GITHUB_ID, oidc_issuer: provider.oidc!.issuer, oidc_subject: provider.oidc!.subject });
+    const code = new URL(polled.redirect).searchParams.get("code")!;
+    const tokenResponse = await request("/oauth/token", form({ grant_type: "authorization_code", client_id: flow.clientId, redirect_uri: REDIRECT, code, code_verifier: flow.verifier, resource: RESOURCE }));
+    expect(tokenResponse.status).toBe(200);
+    const token = await body(tokenResponse);
+    const storedToken = await db.prepare("SELECT device_id, oidc_issuer, oidc_subject, resource, oauth_issued FROM device_mcp_tokens WHERE token_hash = ?1").bind(await sha256Base64Url(token.access_token)).first();
+    expect(storedToken).toEqual({ device_id: "device-1", oidc_issuer: provider.oidc!.issuer, oidc_subject: provider.oidc!.subject, resource: RESOURCE, oauth_issued: 1 });
+    const call = await request("/mcp", { method: "POST", headers: { authorization: `Bearer ${token.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 91, method: "tools/call", params: { name: "get_device_status", arguments: {} } }) });
+    expect(call.status).toBe(200);
+    expect(await body(call)).toMatchObject({ result: { structuredContent: { device: "Integration phone" } } });
+  });
+
+  it("rejects malformed OIDC azp/aud/nonce/time/signature/kid/algorithm and provider responses", async () => {
+    await db.prepare("UPDATE devices SET oidc_issuer = NULL, oidc_subject = NULL WHERE id = 'device-1'").run();
+    const cases: Array<{ mode: NonNullable<ProviderState["oidc"]>["mode"]; status: number }> = [
+      { mode: "bad_azp", status: 401 }, { mode: "bad_multi_azp", status: 401 }, { mode: "bad_audience", status: 401 },
+      { mode: "bad_nonce", status: 401 }, { mode: "old_iat", status: 401 }, { mode: "missing_iat", status: 401 },
+      { mode: "future_iat", status: 401 }, { mode: "missing_exp", status: 401 }, { mode: "expired_exp", status: 401 },
+      { mode: "future_nbf", status: 401 }, { mode: "unknown_kid", status: 401 }, { mode: "bad_signature", status: 401 },
+      { mode: "bad_alg", status: 401 }, { mode: "token_redirect", status: 502 }, { mode: "jwks_redirect", status: 401 },
+      { mode: "oversized_token", status: 502 }, { mode: "oversized_jwks", status: 401 },
+    ];
+    for (const { mode, status } of cases) {
+      const flow = await makeAuthorization();
+      const started = await request(`/oauth/oidc/start?session_id=${encodeURIComponent(flow.sessionId)}`);
+      expect(started.status).toBe(302);
+      const location = new URL(started.headers.get("location")!);
+      provider.oidc!.nonce = location.searchParams.get("nonce")!;
+      provider.oidc!.mode = mode;
+      await request("/oauth/device-approve", { method: "POST", headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
+      const callback = await worker.fetch(new Request(`${BASE}/oauth/oidc/callback?state=${encodeURIComponent(location.searchParams.get("state")!)}&code=${mode}`), env);
+      expect(callback.status, mode).toBe(status);
+      expect(await db.prepare("SELECT oidc_issuer, oidc_subject FROM devices WHERE id = 'device-1'").first()).toEqual({ oidc_issuer: null, oidc_subject: null });
+      await db.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(flow.sessionId).run();
+    }
+    provider.oidc!.mode = "good";
+  }, 30_000);
+
+  it("rejects OIDC discovery with HTTP/cross-origin endpoints or issuer drift", async () => {
+    const hostileMetadata = [
+      { authorization_endpoint: "https://attacker.example/authorize" },
+      { token_endpoint: "https://attacker.example/token" },
+      { jwks_uri: "https://attacker.example/jwks" },
+      { token_endpoint: "http://oidc.test/token" },
+      { issuer: "https://different-issuer.example" },
+    ];
+    for (const metadata of hostileMetadata) {
+      const flow = await makeAuthorization();
+      provider.oidc!.discovery = metadata;
+      const before = provider.oidc!.tokenCalls;
+      const rejected = await request(`/oauth/oidc/start?session_id=${encodeURIComponent(flow.sessionId)}`);
+      expect(rejected.status, JSON.stringify(metadata)).toBe(503);
+      expect(await body(rejected)).toEqual({ error: "voidnexus_oidc_provider_unavailable" });
+      expect(provider.oidc!.tokenCalls).toBe(before);
+      await db.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(flow.sessionId).run();
+    }
+    provider.oidc!.discovery = undefined;
+  });
+
+  it("keeps VoidNexus available when GitHub Device Flow is unavailable", async () => {
+    provider.githubDeviceUnavailable = true;
+    const flow = await makeAuthorization();
+    const github = await startGitHub(flow.sessionId);
+    expect(github.response.status).toBe(502);
+    const oidc = await request(`/oauth/oidc/start?session_id=${encodeURIComponent(flow.sessionId)}`);
+    expect(oidc.status).toBe(302);
+    provider.githubDeviceUnavailable = false;
+    await db.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(flow.sessionId).run();
+  });
+
+  it("allows OIDC retry or GitHub switch after an OIDC callback fails", async () => {
+    await db.prepare("UPDATE devices SET oidc_issuer = NULL, oidc_subject = NULL WHERE id = 'device-1'").run();
+    const flow = await makeAuthorization();
+    const firstStart = await request(`/oauth/oidc/start?session_id=${encodeURIComponent(flow.sessionId)}`);
+    const firstLocation = new URL(firstStart.headers.get("location")!);
+    provider.oidc!.nonce = firstLocation.searchParams.get("nonce")!;
+    provider.oidc!.mode = "bad_signature";
+    await request("/oauth/device-approve", { method: "POST", headers: { authorization: `Bearer ${WRITE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
+    const failed = await worker.fetch(new Request(`${BASE}/oauth/oidc/callback?${new URLSearchParams({ state: firstLocation.searchParams.get("state")!, code: "bad-signature" })}`), env);
+    expect(failed.status).toBe(401);
+    expect(await db.prepare("SELECT oidc_issuer, oidc_subject FROM devices WHERE id = 'device-1'").first()).toEqual({ oidc_issuer: null, oidc_subject: null });
+    await allowNextPoll(flow.sessionId);
+    expect(await body(await request("/oauth/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) }))).toMatchObject({ status: "pending", reason: "voidnexus_retry" });
+
+    const retry = await request(`/oauth/oidc/start?session_id=${encodeURIComponent(flow.sessionId)}`);
+    expect(retry.status).toBe(302);
+    const retryLocation = new URL(retry.headers.get("location")!);
+    expect(retryLocation.searchParams.get("state")).not.toBe(firstLocation.searchParams.get("state"));
+    const github = await startGitHub(flow.sessionId);
+    expect(github.response.status).toBe(200);
+    expect(await db.prepare("SELECT oauth_identity_provider, oidc_state_hash, oidc_subject FROM oauth_sessions WHERE id = ?1").bind(flow.sessionId).first()).toEqual({ oauth_identity_provider: "github", oidc_state_hash: null, oidc_subject: null });
+    const replay = await worker.fetch(new Request(`${BASE}/oauth/oidc/callback?${new URLSearchParams({ state: firstLocation.searchParams.get("state")!, code: "bad-signature" })}`), env);
+    expect(replay.status).toBe(410);
+    await db.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(flow.sessionId).run();
+    provider.oidc!.mode = "good";
+  });
+
+  it("preserves GitHub-only OAuth tokens after OIDC binding and rejects mismatched OIDC tokens", async () => {
+    const deviceId = "compat-device"; const now = new Date().toISOString(); const expires = new Date(Date.now() + 60_000).toISOString();
+    await db.prepare("INSERT INTO devices (id, label, write_token_hash, read_token_hash, created_at, last_seen_at, github_user_id, github_login, oidc_issuer, oidc_subject) VALUES (?1,?2,?3,?4,?5,?5,?6,?7,?8,?9)")
+      .bind(deviceId, "OIDC compatibility device", await sha256Base64Url("compat-write"), await sha256Base64Url("compat-read"), now, GITHUB_ID, "local-owner", provider.oidc!.issuer, "compat-subject").run();
+    const cases = [
+      { token: "g".repeat(40), issuer: null, subject: null, expected: 200 },
+      { token: "s".repeat(40), issuer: provider.oidc!.issuer, subject: "different-subject", expected: 401 },
+      { token: "i".repeat(40), issuer: "https://other-issuer.example", subject: "compat-subject", expected: 401 },
+      { token: "p".repeat(40), issuer: null, subject: "compat-subject", expected: 401 },
+    ];
+    for (const item of cases) {
+      await db.prepare("INSERT INTO device_mcp_tokens (token_hash, device_id, github_user_id, created_at, expires_at, resource, oauth_issued, oidc_issuer, oidc_subject) VALUES (?1,?2,?3,?4,?5,?6,1,?7,?8)")
+        .bind(await sha256Base64Url(item.token), deviceId, GITHUB_ID, now, expires, RESOURCE, item.issuer, item.subject).run();
+      const response = await request("/mcp", { method: "POST", headers: { authorization: `Bearer ${item.token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 92, method: "tools/call", params: { name: "get_device_status", arguments: {} } }) });
+      expect(response.status).toBe(item.expected);
+    }
+    await db.prepare("DELETE FROM devices WHERE id = ?1").bind(deviceId).run();
+  });
+
+  it("rejects binding an OIDC identity already assigned to another device", async () => {
+    await db.prepare("UPDATE devices SET oidc_issuer = ?1, oidc_subject = ?2 WHERE id = 'device-1'").bind(provider.oidc!.issuer, provider.oidc!.subject).run();
+    const flow = await makeAuthorization();
+    const started = await request(`/oauth/oidc/start?session_id=${encodeURIComponent(flow.sessionId)}`);
+    const location = new URL(started.headers.get("location")!);
+    provider.oidc!.nonce = location.searchParams.get("nonce")!;
+    await request("/oauth/device-approve", { method: "POST", headers: { authorization: `Bearer ${OTHER_WRITE_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ sessionId: flow.sessionId }) });
+    const callback = await worker.fetch(new Request(`${BASE}/oauth/oidc/callback?${new URLSearchParams({ state: location.searchParams.get("state")!, code: "cross-device" })}`), env);
+    expect(callback.status).toBe(403);
+    expect(await db.prepare("SELECT oidc_issuer, oidc_subject FROM devices WHERE id = 'device-2'").first()).toEqual({ oidc_issuer: null, oidc_subject: null });
+    await db.prepare("DELETE FROM oauth_sessions WHERE id = ?1").bind(flow.sessionId).run();
   });
 });

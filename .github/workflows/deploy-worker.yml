@@ -39,6 +39,9 @@ jobs:
           PAIRING_SECRET: ${{ secrets.CANARYMCP_PAIRING_SECRET }}
           WEBHOOK_KEY: ${{ secrets.WEBHOOK_ENCRYPTION_KEY }}
           GITHUB_CLIENT_ID: ${{ vars.CANARYMCP_GITHUB_OAUTH_CLIENT_ID }}
+          OIDC_ISSUER: ${{ vars.VOIDNEXUS_OIDC_ISSUER }}
+          OIDC_CLIENT_ID: ${{ vars.VOIDNEXUS_OIDC_CLIENT_ID }}
+          OIDC_REDIRECT_URI: ${{ vars.VOIDNEXUS_OIDC_REDIRECT_URI }}
         run: |
           set -euo pipefail
           test -n "${CLOUDFLARE_API_TOKEN:-}" || { echo "Missing CLOUDFLARE_API_TOKEN secret." >&2; exit 1; }
@@ -47,6 +50,11 @@ jobs:
           test "${#PAIRING_SECRET}" -ge 32 || { echo "CANARYMCP_PAIRING_SECRET must contain at least 32 characters." >&2; exit 1; }
           [[ "${WEBHOOK_KEY:-}" =~ ^[A-Za-z0-9_-]{43}$ ]] || { echo "WEBHOOK_ENCRYPTION_KEY must be 32 random bytes encoded as 43 base64url characters." >&2; exit 1; }
           test -n "${GITHUB_CLIENT_ID:-}" || { echo "Missing CANARYMCP_GITHUB_OAUTH_CLIENT_ID repository variable." >&2; exit 1; }
+          if [[ -n "${OIDC_ISSUER:-}" || -n "${OIDC_CLIENT_ID:-}" || -n "${OIDC_REDIRECT_URI:-}" ]]; then
+            test -n "${OIDC_ISSUER:-}" && test -n "${OIDC_CLIENT_ID:-}" && test -n "${OIDC_REDIRECT_URI:-}" || { echo "Set all three VoidNexus OIDC repository variables together, or leave all three empty." >&2; exit 1; }
+            [[ "$OIDC_ISSUER" == https://* ]] || { echo "VOIDNEXUS_OIDC_ISSUER must use HTTPS." >&2; exit 1; }
+            [[ "$OIDC_REDIRECT_URI" == "https://canarymcp.boomdee.dpdns.org/oauth/oidc/callback" ]] || { echo "VOIDNEXUS_OIDC_REDIRECT_URI must equal the registered CanaryMCP callback." >&2; exit 1; }
+          fi
 
       - name: Verify Worker and documentation
         run: npm run typecheck && npm test && npm run docs:build && npx wrangler deploy --dry-run
@@ -79,10 +87,16 @@ jobs:
       - name: Configure GitHub OAuth client
         env:
           GITHUB_CLIENT_ID: ${{ vars.CANARYMCP_GITHUB_OAUTH_CLIENT_ID }}
+          OIDC_ISSUER: ${{ vars.VOIDNEXUS_OIDC_ISSUER }}
+          OIDC_CLIENT_ID: ${{ vars.VOIDNEXUS_OIDC_CLIENT_ID }}
+          OIDC_REDIRECT_URI: ${{ vars.VOIDNEXUS_OIDC_REDIRECT_URI }}
         run: |
           set -euo pipefail
           jq --arg client_id "$GITHUB_CLIENT_ID" \
-            '.vars = ((.vars // {}) + {GITHUB_OAUTH_CLIENT_ID: $client_id})' \
+            --arg oidc_issuer "${OIDC_ISSUER:-}" \
+            --arg oidc_client_id "${OIDC_CLIENT_ID:-}" \
+            --arg oidc_redirect_uri "${OIDC_REDIRECT_URI:-}" \
+            '.vars = (((.vars // {}) | del(.VOIDNEXUS_OIDC_ISSUER, .VOIDNEXUS_OIDC_CLIENT_ID, .VOIDNEXUS_OIDC_REDIRECT_URI)) + {GITHUB_OAUTH_CLIENT_ID: $client_id} + (if $oidc_issuer == "" then {} else {VOIDNEXUS_OIDC_ISSUER: $oidc_issuer, VOIDNEXUS_OIDC_CLIENT_ID: $oidc_client_id, VOIDNEXUS_OIDC_REDIRECT_URI: $oidc_redirect_uri} end))' \
             wrangler.jsonc > /tmp/wrangler.jsonc
           mv /tmp/wrangler.jsonc wrangler.jsonc
 

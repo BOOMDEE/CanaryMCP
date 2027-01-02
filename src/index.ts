@@ -5,7 +5,8 @@ import { authenticate, authenticateDeviceForRevocation, consumeActionResult, get
 import { ACTIONS, resultWithinLimit, validateActionRequest, validateActionResult, type DeviceAction } from "./actions.js";
 import { decryptWebhookConfig, encryptWebhookConfig, signWebhookBody } from "./security.js";
 import { handleGitHubAuthPoll, handleGitHubAuthStart, handleGitHubPatAuth, handleLegacyPairEndpoint } from "./github-auth.js";
-import { handleOAuthAuthorize, handleOAuthDeviceApprove, handleOAuthPoll, handleOAuthRegistration, handleOAuthToken, oauthMetadata, resourceMetadata } from "./oauth.js";
+import { handleOAuthAuthorize, handleOAuthDeviceApprove, handleOAuthGitHubStart, handleOAuthPoll, handleOAuthRegistration, handleOAuthToken, oauthMetadata, resourceMetadata } from "./oauth.js";
+import { handleOidcCallback, handleOidcStart } from "./oidc.js";
 import { isContextCategory, validateContextInput, validateWebhookConfiguration, validateWebhookMessage } from "./validation.js";
 import { CONTEXT_CATEGORIES, type ContextCategory, type Env } from "./types.js";
 
@@ -534,6 +535,9 @@ async function fetchHandler(request: Request, env: Env): Promise<Response> {
   }
   if (url.pathname === "/oauth/register") return handleOAuthRegistration(request, env);
   if (url.pathname === "/oauth/authorize") return handleOAuthAuthorize(request, env);
+  if (url.pathname === "/oauth/github/start") return handleOAuthGitHubStart(request, env);
+  if (url.pathname === "/oauth/oidc/start") return handleOidcStart(request, env);
+  if (url.pathname === "/oauth/oidc/callback") return handleOidcCallback(request, env);
   if (url.pathname === "/oauth/device-approve") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleOAuthDeviceApprove(request, env);

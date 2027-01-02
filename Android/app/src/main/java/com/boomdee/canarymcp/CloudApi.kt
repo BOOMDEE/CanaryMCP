@@ -24,6 +24,15 @@ data class SyncResult(
 )
 
 class CloudApi(private val baseUrl: String, private val token: String? = null) {
+    /** Opens the Worker-owned OIDC entry; the Worker performs discovery, PKCE and callback validation. */
+    fun voidNexusOidcAuthorizationUri(sessionId: String): URI {
+        require(Regex("^[0-9a-f-]{36}$", RegexOption.IGNORE_CASE).matches(sessionId)) { "OAuth 会话 ID 无效。" }
+        val root = baseUrl.trim().trimEnd('/')
+        val parsed = URI(root)
+        require(parsed.scheme == "https" && parsed.userInfo == null && parsed.query == null && parsed.fragment == null && parsed.path.orEmpty() in setOf("", "/")) { "Worker 地址必须使用 HTTPS。" }
+        return URI("$root/oauth/oidc/start?session_id=$sessionId")
+    }
+
     data class GitHubAuthResult(
         val status: String,
         val purpose: String?,
